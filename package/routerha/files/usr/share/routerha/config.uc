@@ -74,10 +74,16 @@ function checkGateway(c, raw, cfg, live, macvlan, errors, warnings) {
 		ip6addr: on(gw.ipv6) ? gw.ip6addr : null };
 	if (!macvlan)
 		push(errors, '未加载 macvlan，请检查 kmod-macvlan');
+	let managementMetric = int(runtime.metric ?? base?.metric ?? 0);
 	if (!number(cfg.gateway.metric, 0, 65535))
 		push(errors, '网关 Metric 应为 0～65535');
-	else if (int(cfg.gateway.metric) >= int(runtime.metric || 0))
-		push(warnings, '建议共享接口 Metric 低于管理接口，避免业务经管理口回程');
+	else if (runtime.up && managementMetric <= int(cfg.gateway.metric)) {
+		let sharedMetric = int(cfg.gateway.metric);
+		push(warnings, sprintf('管理接口 %s 的 Metric 为 %d，共享接口 lan_share 为 %d。' +
+			'切主后，同网段流量可能经管理接口发出。建议在「网络 → 接口 → %s → 高级设置」' +
+			'将 Metric 设为大于 %d 的值%s。', name, managementMetric, sharedMetric, name,
+			sharedMetric, sharedMetric < 100 ? '（如 100）' : ''));
+	}
 
 	let parts = split(gw.ipaddr || '', '/'), address = parts[0];
 	cfg.subnet = cfg.ip ? subnet(cfg.ip, cfg.prefix) : null;

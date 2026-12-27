@@ -395,7 +395,8 @@ return view.extend({
 		mac.placeholder = '02:00:00:00:01:01';
 		mac.datatype = 'macaddr';
 		mac.validate = (sid, v) => !v || (!(parseInt(v, 16) & 1) && v !== '00:00:00:00:00:00') || _('Enter a unicast MAC address');
-		const metric = required(gateway, form.Value, 'metric', _('Route metric'));
+		const metric = required(gateway, form.Value, 'metric', _('Route metric'),
+			_('Use a lower metric here than on the management interface, e.g. 10 here and 100 on the management interface. RouterHA leaves the management metric unchanged.'));
 		integer(metric, '10', 0, 65535);
 
 		// Group controls by protocol while keeping the addresses in the gateway UCI section.

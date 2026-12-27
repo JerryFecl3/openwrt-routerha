@@ -171,6 +171,9 @@ msgstr "请输入单播 MAC 地址"
 msgid "Route metric"
 msgstr "共享接口 Metric"
 
+msgid "Use a lower metric here than on the management interface, e.g. 10 here and 100 on the management interface. RouterHA leaves the management metric unchanged."
+msgstr "建议低于管理接口的 Metric，例如共享接口设为 10、管理接口设为 100。RouterHA 不会修改管理接口的 Metric。"
+
 msgid "Enable shared IPv6"
 msgstr "启用共享 IPv6"
 

@@ -40,6 +40,40 @@ assert(!length(result.errors), sprintf('%J',result));
 assert(result.cfg.subnet == '192.0.2.0/24' && result.cfg.zone == 'trusted');
 assert(length(result.warnings) == 1);
 assert(length(validate(c, live, false, 'router', () => true).errors));
+
+// Prefer the active management metric, even when it is zero. An equal
+// metric is also advisory. Only check enabled gateways with a live base.
+function metricWarnings() {
+	let report = check();
+	assert(!length(report.errors), sprintf('%J', report));
+	return filter(report.warnings, w => index(w, 'Metric') >= 0);
+}
+c.set('network','lan','metric','100');
+live.lan.metric = 0;
+let advice = metricWarnings();
+assert(length(advice) == 1 && index(advice[0], '管理接口 lan 的 Metric 为 0') >= 0 &&
+	index(advice[0], 'lan_share 为 10') >= 0 && index(advice[0], '如 100') >= 0);
+assert(c.get('network','lan','metric') == '100');
+c.set('routerha','main','gateway','0');
+assert(!length(metricWarnings()));
+c.set('routerha','main','gateway','1');
+live.lan.metric = 10;
+assert(length(metricWarnings()) == 1);
+live.lan.metric = 11;
+assert(!length(metricWarnings()));
+delete live.lan.metric;
+assert(!length(metricWarnings()));
+c.delete('network','lan','metric');
+assert(length(metricWarnings()) == 1);
+live.lan.up = false;
+assert(!length(filter(check().warnings, w => index(w, 'Metric') >= 0)));
+live.lan.up = true;
+live.lan.metric = 100;
+c.set('routerha','gateway','metric','150');
+advice = metricWarnings();
+assert(length(advice) == 1 && index(advice[0], '大于 150') >= 0 && index(advice[0], '如 100') < 0);
+c.set('routerha','gateway','metric','10');
+
 for (let v4 in ['0','1']) {
 	for (let v6 in ['0','1']) {
 		c.set('routerha','ipv4','enabled',v4);

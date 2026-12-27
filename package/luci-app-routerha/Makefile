@@ -2,6 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-routerha
 include ../version.mk
+PKG_LICENSE:=MIT
 PKG_BUILD_DEPENDS:=luci-base/host
 include $(INCLUDE_DIR)/package.mk
 

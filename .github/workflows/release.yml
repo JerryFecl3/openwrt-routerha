@@ -1,0 +1,28 @@
+name: Test and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test LuCI configuration, ACLs and status
+        run: node --test tests/luci*.test.mjs
+  packages:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    needs: test
+    permissions:
+      contents: write
+    uses: JerryFecl3/openwrt-feed/.github/workflows/release.yml@42c1aaa826a7f3c7217a9c3d1e3ead8f07e31921
+    with:
+      tools_ref: 42c1aaa826a7f3c7217a9c3d1e3ead8f07e31921
+    secrets:
+      APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}

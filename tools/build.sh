@@ -16,7 +16,8 @@ cd "$sdk"
 stage=package/routerha-suite
 mkdir "$stage"   # refuse to replace existing sources
 trap 'rm -rf -- "$sdk/$stage"' EXIT
-cp -R "$project/package/." "$stage/"
+cp -R "$project/package" "$stage/package"
+cp "$project/LICENSE" "$stage/LICENSE"
 # Preserve an existing configuration. A fresh SDK only needs these two packages.
 if [ ! -f .config ]; then
     printf '%s\n' 'CONFIG_PACKAGE_routerha=m' 'CONFIG_PACKAGE_luci-app-routerha=m' \
@@ -30,9 +31,9 @@ if grep -q '^CONFIG_SIGNED_PACKAGES=y' .config; then
 fi
 for pkg in routerha luci-app-routerha; do
     grep -Eq "^CONFIG_PACKAGE_${pkg}=[my]$" .config || { echo "Enable $pkg in SDK .config" >&2; exit 1; }
-    make NO_DEPS=1 "$stage/$pkg/clean" "$stage/$pkg/compile"
+    make NO_DEPS=1 "$stage/package/$pkg/clean" "$stage/package/$pkg/compile"
 done
-version=$(awk -F:= '/^PKG_VERSION:=/{v=$2} /^PKG_RELEASE:=/{r=$2} END{print v "-r" r}' "$stage/version.mk")
+version=$(awk -F:= '/^PKG_VERSION:=/{v=$2} /^PKG_RELEASE:=/{r=$2} END{print v "-r" r}' "$stage/package/version.mk")
 mkdir -p "$project/dist"
 for pkg in routerha luci-app-routerha; do
     file="$pkg-$version.apk"

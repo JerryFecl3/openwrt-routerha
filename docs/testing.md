@@ -1,6 +1,6 @@
 # 本地构建与隔离验证
 
-本轮在 Linux x86_64 上使用 OpenWrt 25.12.7 x86/64、独立 SDK 和两台 QEMU 虚拟机。所有地址均为实验数据。以下测试没有连接现网设备、PVE 网桥或正式软件源。安装和卸载测试仅在虚拟机副本内进行。
+隔离测试使用 Linux x86_64、OpenWrt 25.12.7 x86/64、独立 SDK 和两台 QEMU 虚拟机。所有地址均为实验数据。下述隔离测试不连接现网设备、PVE 网桥或正式软件源，安装和卸载在虚拟机副本内进行。
 
 ## 1. 构建
 
@@ -63,13 +63,29 @@ python3 -u tests/failures.py dist
 | 独立业务模块 | 只开启集群时，启动、接管、不抢占重入、延迟抢占、检查和 STOP 均未改动业务状态。不同模块组合共同选举。关闭网关会释放归属明确的资源，重新启用时检查共享地址和 MAC |
 | 故障注入 | 基础 LAN 的 DHCP 冲突阻止启动，运行中相同冲突仅告警。双向阻断 UDP 29025 后形成双主，恢复后按排名收敛。强制关闭主虚拟机后备机接管 |
 
-0.3.0-r5 的额外回归测试使用 jsdom 加载 OpenWrt 模板内的原生 LuCI 表单、控件、校验和 UCI 模块。设备 RPC、文件与配置应用均使用模拟数据。准备好独立的 Node.js 测试目录和 jsdom 31.3.0 后，在仓库根目录执行以下命令。最后一个参数可替换为已解包的 APK 的 `www` 目录。
+额外回归测试使用 jsdom 加载 OpenWrt 模板内的原生 LuCI 表单、控件、校验和 UCI 模块。设备 RPC、文件与配置应用均使用模拟数据。准备好独立的 Node.js 测试目录和 jsdom 31.3.0 后，在仓库根目录执行以下命令。最后一个参数可替换为已解包的 APK 的 `www` 目录。
 
 ```sh
 NODE_PATH="$PWD/build/ui-dom/node_modules" node tests/luci-native.cjs "$ROUTERHA_LAB/root" package/luci-app-routerha/htdocs
 ```
 
 该用例覆盖页面开关全开及全关时各八种子开关组合、隐藏字段保留、服务增删和排序、跨页重置、脚本冲突和部分写入失败、修改后恢复原值、只保存脚本及配置应用。另用隔离的 OpenWrt rpcd 核验两份脚本的读写、清空与再次写入。使用 Bootstrap 主题和模拟配置检查桌面与窄屏布局，未在实机浏览器中保存配置。
+
+## 5. 实机验证范围
+
+在两台使用网桥和 VLAN 的 OpenWrt AP 上验证了 0.3.0-r6 的共享 IPv4、固定网关 MAC、管理地址回程和延迟抢占。两台设备的管理接口 Metric 为 100，共享接口为 10。逐台升级时，备机成功接管，原主恢复后按配置抢占。未在这次实机验证中启用受控业务接口、服务或补充脚本。AP 结果不能用来估计 PPPoE、IPv6 或其他应用的恢复时间。
+
+## 6. 正式发布
+
+`package/version.mk` 统一定义两个包的版本。运行本地回归测试后推送形如 `v0.3.0-r7` 的新标签。[项目工作流](../.github/workflows/release.yml)先运行 LuCI 测试，再调用锁定到同一提交的 [openwrt-feed 构建工具和工作流](https://github.com/JerryFecl3/openwrt-feed)。手动触发只构建，推送标签才发布。发布包和清单使用独立项目密钥签名，仓库只保留[公钥](../keys/routerha-public.pem)。
+
+下载同一 Release 的 `manifest.json` 和 `manifest.sig` 后，在仓库根目录执行
+
+```sh
+openssl dgst -sha256 -verify keys/routerha-public.pem -signature manifest.sig manifest.json
+```
+
+校验成功后，再按清单核对两个 APK 的 SHA256。聚合源验证签名、版本、架构和文件清单后追加软件源签名，生成各架构索引。订阅设备无需再导入本项目公钥。
 
 0.3.0-r2 的 FDB 回归用例在隔离网桥上由 veth 对端发出带共享 MAC 的 ARP 帧。旧版会在升主时遇到 `File exists`，新版立即将端口动态项替换为本地永久项。另用两台隔离虚拟机以 `br0.1` 为基础接口，从 r1 更新执行器后验证备机接管、原主抢占和网关连通性。`offload` 标志由模拟数据覆盖，硬件转发仍需实机验证。
 

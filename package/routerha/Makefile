@@ -2,6 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=routerha
 include ../version.mk
+PKG_LICENSE:=MIT
 include $(INCLUDE_DIR)/package.mk
 
 define Package/routerha
@@ -22,6 +23,7 @@ endef
 
 define Package/routerha/install
 	$(CP) ./files/. $(1)/
+	$(INSTALL_DATA) ../../LICENSE $(1)/usr/share/routerha/LICENSE
 	chmod 0755 $(1)/etc/init.d/routerha
 	chmod 0700 $(1)/etc/routerha
 	chmod 0600 $(1)/etc/config/routerha $(1)/etc/routerha/master.sh $(1)/etc/routerha/backup.sh

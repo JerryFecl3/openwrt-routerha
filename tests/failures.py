@@ -72,9 +72,10 @@ def upgrade(a, b):
         assert before and node.run('ls -i /etc/routerha/network-owner') == before
         node.run('ubus -t 15 wait_for routerha && test "$(uci get routerha.main.enabled)" = 1 && '
                  'grep -q "preserve hooks" /etc/routerha/custom.sh')
-        wait_for(node, lambda s: s['state'] == 'running' and len(s['peers']) == 1 and
-                 s['startup_remaining_ms'] is None)
-    print('ok: package upgrade preserved owner record, settings and hook')
+        updated = wait_for(node, lambda s: s['state'] == 'running' and len(s['peers']) == 1 and
+                           s['startup_remaining_ms'] is None)
+        assert updated['mode'] == 'normal' and 'gateway' in updated, updated
+    print('ok: package upgrade preserved normal mode, owner record, settings and hook')
 
 
 if __name__ == '__main__':

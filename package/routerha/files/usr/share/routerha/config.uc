@@ -66,39 +66,51 @@ function hostPart(ip, bits) {
 export function validate(c, live, macvlan, hostname, serviceExists) {
 	let errors = [], warnings = [];
 	let raw = c.get_all('routerha') || {};
-	let main = raw.main || {}, gw = raw.gateway || {};
-	for (let id, kind in { main:'global', gateway:'gateway', ipv4:'dhcp', ipv6:'dhcp', managed:'interface' })
-		if (raw[id]?.['.type'] !== kind)
-			push(errors, '缺少或无效的配置段 routerha.' + id);
+	let main = raw.main || {};
+	if (main['.type'] !== 'global')
+		push(errors, '缺少或无效的配置段 routerha.main');
 	let name = main.interface, base = c.get_all('network', name || 'lan');
 	let cfg = {
+		mode: main.mode ?? 'normal',
 		enabled: on(main.enabled), interface: name, cluster_id: main.cluster_id,
 		hostname: hostname, priority: int(main.priority ?? '100', 10),
-		preempt: on(main.preempt), preempt_delay: int(main.preempt_delay ?? '10', 10),
-		networks: list(raw.managed?.network), services: [],
-		gateway: { ipaddr: gw.ipaddr, macaddr: lc(gw.macaddr || ''), metric: gw.metric ?? '10',
-			ip6addr: on(gw.ipv6) ? gw.ip6addr : null }
+		preempt: on(main.preempt), preempt_delay: int(main.preempt_delay ?? '10', 10)
 	};
 	let runtime = live[name] || {}, addresses = runtime['ipv4-address'] || [];
 	cfg.device = runtime.l3_device || runtime.device;
 	cfg.ip = addresses[0]?.address;
 	cfg.prefix = addresses[0]?.mask;
-	if (!macvlan)
-		push(errors, '未加载 macvlan，请检查 kmod-macvlan');
+	if (cfg.mode !== 'normal' && cfg.mode !== 'election')
+		push(errors, '运行模式必须为 normal 或 election');
 	if (!match(main.cluster_id || '', /^[0-9a-f]{16}$/))
 		push(errors, '集群标识应为 16 位小写十六进制字符');
 	if (!number(main.priority ?? '100', 1, 254) || !number(main.preempt_delay ?? '10', 0, 3600))
 		push(errors, '优先级应为 1～254，抢占延迟应为 0～3600 秒');
-	if (!number(cfg.gateway.metric, 0, 65535))
-		push(errors, '网关 Metric 应为 0～65535');
-	else if (int(cfg.gateway.metric) >= int(runtime.metric || 0))
-		push(warnings, '建议共享接口 Metric 低于管理接口，避免业务经管理口回程');
 	if (!match(name || '', /^[A-Za-z0-9_]+$/) || name == 'loopback' || name == 'lan_share' ||
 	    base?.['.type'] != 'interface' || !runtime.up || !match(cfg.device || '', /^[a-zA-Z0-9_.-]{1,15}$/) ||
 	    index(['lo','ha-lan'], cfg.device) >= 0 || !cfg.ip || cfg.prefix < 1 || cfg.prefix > 30)
 		push(errors, '基础接口须常驻，具有有效的管理 IPv4 地址和设备');
 	if (length(addresses) > 1)
 		push(warnings, '基础接口有多个地址，心跳使用第一个 IPv4 地址 ' + cfg.ip);
+
+	// An election-only snapshot never carries authority over any business resource.
+	if (cfg.mode !== 'normal')
+		return { cfg, errors, warnings };
+
+	for (let id, kind in { gateway:'gateway', ipv4:'dhcp', ipv6:'dhcp', managed:'interface' })
+		if (raw[id]?.['.type'] !== kind)
+			push(errors, '缺少或无效的配置段 routerha.' + id);
+	let gw = raw.gateway || {};
+	cfg.networks = list(raw.managed?.network);
+	cfg.services = [];
+	cfg.gateway = { ipaddr: gw.ipaddr, macaddr: lc(gw.macaddr || ''), metric: gw.metric ?? '10',
+		ip6addr: on(gw.ipv6) ? gw.ip6addr : null };
+	if (!macvlan)
+		push(errors, '未加载 macvlan，请检查 kmod-macvlan');
+	if (!number(cfg.gateway.metric, 0, 65535))
+		push(errors, '网关 Metric 应为 0～65535');
+	else if (int(cfg.gateway.metric) >= int(runtime.metric || 0))
+		push(warnings, '建议共享接口 Metric 低于管理接口，避免业务经管理口回程');
 
 	let parts = split(gw.ipaddr || '', '/'), address = parts[0];
 	cfg.subnet = cfg.ip ? subnet(cfg.ip, cfg.prefix) : null;
@@ -185,6 +197,8 @@ export function read(bus) {
 	let report = validate(c, live, fs.access('/sys/module/macvlan'),
 		trim(fs.readfile('/proc/sys/kernel/hostname') || ''), n => fs.access('/etc/init.d/' + n, 'x'));
 	report.resources = [];
+	if (report.cfg.mode !== 'normal')
+		return report;
 	for (let name in ['lan_share', ...report.cfg.networks]) {
 		let iface = live[name];
 		push(report.resources, { name, state: iface?.up ? 'UP' : iface?.pending ? 'PENDING' :

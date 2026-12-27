@@ -35,18 +35,22 @@ function record() {
 function status() {
 	let at = now();
 	let state = active ? 'running' : report.cfg.enabled === false ? 'disabled' : 'blocked';
+	let cfg = active || report.cfg;
 	let data = {
-		state, alerts: state == 'disabled' ? [] : alerts(),
-		gateway: { ipaddr: (active || report.cfg).gateway?.ipaddr, up: report.up },
-		resources: report.resources || [], execution: jobs?.status()
+		state, mode: cfg.mode, alerts: state == 'disabled' ? [] : alerts(),
+		resources: [], execution: jobs?.status()
 	};
+	if (cfg.mode === 'normal') {
+		data.gateway = { ipaddr: cfg.gateway?.ipaddr, up: report.up };
+		data.resources = report.resources || [];
+	}
 	return vote ? { ...data, ...vote.status(at) } : data;
 }
 
 function probe() {
 	try {
 		report = config.read(net);
-		if (!length(report.errors))
+		if (report.cfg.mode === 'normal' && !length(report.errors))
 			report.errors = inspect(report.cfg);
 	}
 	catch (err) {
@@ -86,7 +90,7 @@ function send() {
 }
 
 function sameNode(cfg) {
-	return active.interface == cfg.interface && active.device == cfg.device &&
+	return active.mode === cfg.mode && active.interface == cfg.interface && active.device == cfg.device &&
 		active.ip == cfg.ip && active.cluster_id == cfg.cluster_id;
 }
 
@@ -119,7 +123,7 @@ function connect(cfg) {
 		udp = null;
 		udp = transport.open(cfg.device, cfg.ip, (addr, port, raw) => {
 			if (addr == cfg.ip && port == election.PORT && index(sent, raw) < 0 &&
-			    election.matchesCluster(raw, cfg.cluster_id))
+			    election.matchesCluster(raw, cfg))
 				duplicateUntil = now() + 10000;
 			if (!draining && vote.receive(addr, port, raw, now()))
 				decide();
@@ -149,32 +153,38 @@ function inspectNow(allowReload) {
 	let valid = probe(), cfg = report.cfg;
 	if (draining)
 		return;
-	if (active && allowReload && cfg.enabled === false && cfg.interface) {
+	// Finish the old queue under its original authority. A simulated MASTER
+	// cannot become a real one without a fresh startup and full preflight.
+	if (active && allowReload && ((cfg.enabled === false && cfg.interface) ||
+	    (active.mode !== cfg.mode && (cfg.mode === 'normal' || cfg.mode === 'election')))) {
 		drain();
 		return;
 	}
 	if (!valid || !cfg.enabled)
 		return;
 	if (active) {
-		if (!sameNode(cfg) || (allowReload && (
+		if (!sameNode(cfg) || (allowReload && cfg.mode === 'normal' && (
 		    sprintf('%J', cfg.networks) != sprintf('%J', active.networks) ||
 		    sprintf('%J', cfg.services) != sprintf('%J', active.services)))) {
 			if (allowReload)
 				drain();
 			else {
-				push(report.errors, '基础接口、地址或集群已变化，请核对后重新加载 RouterHA');
+				push(report.errors, '运行模式、基础接口、地址或集群已变化，请核对后重新加载 RouterHA');
 				record();
 			}
 			return;
 		}
 		// Existing services and interfaces change authority only on explicit reload.
-		for (let k in ['zone','subnet','prefix','gateway','dhcp','hostname'])
-			active[k] = cfg[k];
+		active.hostname = cfg.hostname;
+		if (cfg.mode === 'normal')
+			for (let k in ['zone','subnet','prefix','gateway','dhcp'])
+				active[k] = cfg[k];
 		if (allowReload)
 			for (let k in ['priority','preempt','preempt_delay'])
 				active[k] = cfg[k];
 		connect(active);
-		jobs.maintain(role);
+		if (cfg.mode === 'normal')
+			jobs.maintain(role);
 		return;
 	}
 	if (!connect(cfg))
@@ -182,8 +192,8 @@ function inspectNow(allowReload) {
 	active = cfg;
 	vote = election.create(active, now());
 	role = 'BACKUP';
-	jobs = queue(dispatch, now);
-	warn('启动进入 BACKUP\n');
+	jobs = queue(cfg.mode === 'normal' ? dispatch : null, now);
+	warn((cfg.mode === 'election' ? '仅选举模式，模拟执行。' : '') + '启动进入 BACKUP\n');
 	send();
 	jobs.request(role);
 }
@@ -226,7 +236,7 @@ const object = bus.publish('routerha', {
 	status: { call: req => { req.reply(status()); } },
 	check: { call: req => {
 		inspectNow(false);
-		req.reply({ errors:report.errors, warnings:report.warnings });
+		req.reply({ mode:report.cfg.mode, errors:report.errors, warnings:report.warnings });
 	} }
 });
 if (!object)

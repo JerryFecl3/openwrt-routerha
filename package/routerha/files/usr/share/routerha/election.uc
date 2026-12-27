@@ -15,17 +15,23 @@ function rank(a, b) {
 	return 0;
 }
 
-function valid(msg, cluster) {
-	return type(msg) == 'object' && msg.version === 1 && msg.type === 'heartbeat' &&
-		msg.cluster === cluster && type(msg.hostname) == 'string' &&
+// Older normal-mode peers also reject unknown message types. An optional mode
+// field alone would let a simulated MASTER displace a working gateway.
+function packetType(cfg) {
+	return cfg.mode === 'election' ? 'election-heartbeat' : 'heartbeat';
+}
+
+function valid(msg, cfg) {
+	return type(msg) == 'object' && msg.version === 1 && msg.type === packetType(cfg) &&
+		msg.cluster === cfg.cluster_id && type(msg.hostname) == 'string' &&
 		type(msg.priority) == 'int' && msg.priority >= 1 && msg.priority <= 254 &&
 		type(msg.preempt) == 'bool' && (msg.role === 'MASTER' || msg.role === 'BACKUP') &&
 		type(msg.seq) == 'int' && msg.seq >= 0 && msg.seq <= 0xffffffff;
 }
 
 // Diagnostics only. A peer reusing our source address never gets a vote.
-export function matchesCluster(raw, cluster) {
-	try { return valid(json(raw), cluster); }
+export function matchesCluster(raw, cfg) {
+	try { return valid(json(raw), cfg); }
 	catch (e) { return false; }
 }
 
@@ -43,7 +49,7 @@ export function create(cfg, now) {
 
 	function heartbeat() {
 		let raw = sprintf('%J', {
-			version: 1, type: 'heartbeat', cluster: cfg.cluster_id,
+			version: 1, type: packetType(cfg), cluster: cfg.cluster_id,
 			hostname: cfg.hostname, priority: cfg.priority, preempt: cfg.preempt, role, seq
 		});
 		seq = (seq + 1) % 4294967296;
@@ -64,7 +70,7 @@ export function create(cfg, now) {
 		let msg;
 		try { msg = json(raw); }
 		catch (e) { return false; }
-		if (!valid(msg, cfg.cluster_id))
+		if (!valid(msg, cfg))
 			return false;
 
 		// A returning master may already have expired between timer ticks.

@@ -41,11 +41,11 @@ async function setup(admin = true) {
 		ipv4: { enabled: '1', start: '20' }, ipv6: { ra: 'server' },
 		managed: { network: ['wan'] }, s1: { name: 'uhttpd' }, s2: { name: 'ddns' }
 	};
-	const fields = {}, calls = [], writes = [];
+	const fields = {}, calls = [], writes = [], parsed = [];
 	const uci = {
 		load() {},
 		sections: () => ['loopback', 'lan', 'lan_share', 'wan'].map(n => ({ '.name': n })),
-		get: (pkg, sid, key) => key ? config[sid][key] : config[sid],
+		get: (pkg, sid, key) => key ? config[sid]?.[key] : config[sid],
 		set: (...args) => writes.push(args),
 		unset: (...args) => writes.push(args)
 	};
@@ -53,14 +53,29 @@ async function setup(admin = true) {
 	class FormMap {
 		constructor() { map = this; }
 		async render() {}
-		async parse() {}
+		async parse() {
+			parsed.push('main');
+			for (const field of Object.values(fields))
+				if (field.subsection)
+					await field.parse('main');
+		}
 		section(type, sid) {
 			return {
+				tab() {},
+				taboption(tab, kind, key, ...args) {
+					const field = this.option(kind, key);
+					if (kind === 'SectionValue') {
+						field.subsection = map.section(...args);
+						// LuCI delegates parse to each nested section even when the tab is hidden.
+						field.parse = async () => { parsed.push(tab); };
+					}
+					return field;
+				},
 				cfgsections: () => ['s1', 's2'],
 				option(type, key) {
 					return fields[sid + '.' + key] = {
-						values: [], value(v) { this.values.push(v); }, depends() {},
-						formvalue(id) { return this.input ?? (this.load ? this.load() : config[id][key]); },
+						values: [], value(v) { this.values.push(v); }, depends(...args) { this.dependency = args; },
+						formvalue(id) { return this.input ?? (this.load ? this.load() : config[id]?.[key] ?? this.default); },
 						getUIElement() { return { setValue: v => { this.input = v; } }; }, triggerValidation() {}
 					};
 				}
@@ -68,13 +83,13 @@ async function setup(admin = true) {
 		}
 	}
 	const env = {
-		uci, dhcp, form: { Map: FormMap }, view: baseclass, _: s => s,
+		uci, dhcp, form: { Map: FormMap, SectionValue: 'SectionValue' }, view: baseclass, _: s => s,
 		L: { resolveDefault: (p, fallback) => p.catch(() => fallback), url: (...args) => args.join('/'),
 			hasViewPermission: () => admin, toArray: v => v == null ? [] : [].concat(v) },
 		E: (tag, attrs, children) => ({tag, attrs, children}),
 		rpc: { declare: ({ object, method }) => async () => {
 			calls.push(object + '.' + method);
-			return method === 'check' ? { warnings: ['<check>'] } : { routerha: {}, ddns: {}, uhttpd: {}, network: {} };
+			return method === 'check' ? { mode: 'normal', warnings: ['<check>'] } : { routerha: {}, ddns: {}, uhttpd: {}, network: {} };
 		} },
 		ui: { Textarea: class {
 			render() { return this; }
@@ -84,8 +99,58 @@ async function setup(admin = true) {
 	};
 	const view = module('view/routerha/config', env);
 	const output = await view.render(await view.load());
-	return { config, fields, calls, writes, map, output, saveHook: () => dialog.at(-1).children.at(-1).attrs.click() };
+	return { config, fields, calls, writes, parsed, map, output, saveHook: () => dialog.at(-1).children.at(-1).attrs.click() };
 }
+
+test('election mode hides all business tabs, skips their native parsing and preserves existing values', async () => {
+	const { config, fields, writes, parsed, map, output } = await setup();
+	const mode = fields['main.mode'];
+	assert.deepEqual(mode.values, ['normal', 'election']);
+	assert.equal(mode.formvalue('main'), 'normal');
+	const tabs = ['gateway', 'dhcp', 'managed', 'services'];
+	for (const tab of tabs)
+		assert.deepEqual(fields['main._' + tab].dependency, ['mode', 'normal']);
+	await map.parse();
+	assert.deepEqual(parsed.splice(0), ['main', ...tabs]);
+
+	mode.input = 'election';
+	mode.onchange(null, 'main', mode.input);
+	assert.equal(output.children[1].hidden, true);
+	config.gateway = { ipv6: '1', metric: 'invalid' };
+	config.s1.name = 'network';
+	config.managed.network = ['lan', 'missing'];
+	fields['ipv4._ipv4'].input = 'not a directive';
+	const before = structuredClone(config);
+	await map.parse();
+	assert.deepEqual(parsed, ['main']);
+	assert.deepEqual(writes, []);
+	assert.deepEqual(config, before);
+
+	mode.input = 'normal';
+	mode.onchange(null, 'main', mode.input);
+	assert.equal(output.children[1].hidden, false);
+	await assert.rejects(map.parse(), /shared IPv4/);
+});
+
+test('election mode requires cluster and management link but no business sections or script', async () => {
+	const { config, fields, calls, writes, parsed, map, saveHook } = await setup();
+	await fields['managed._script'].onclick();
+	config.main.mode = 'election';
+	for (const sid of ['gateway', 'ipv4', 'ipv6', 'managed'])
+		delete config[sid];
+	assert.equal(fields['ipv4._ipv6'].load(), '');
+	await map.parse();
+	assert.deepEqual(parsed, ['main']);
+	await saveHook(); // An already-open editor may not write after a mode change.
+	calls.length = 0;
+	await fields['managed._script'].onclick();
+	assert.deepEqual(calls, []);
+	assert.deepEqual(writes, []);
+	config.main.interface = 'missing';
+	await assert.rejects(map.parse(), /heartbeat interface/);
+	config.main.cluster_id = '';
+	await assert.rejects(map.parse(), /cluster ID/);
+});
 
 test('editor exposes admin checks, stable switches, protected choices and ordered service actions', async () => {
 	const { fields, calls, output } = await setup();

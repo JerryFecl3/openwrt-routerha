@@ -1,6 +1,8 @@
 // One running operation, a cooldown and a single replaceable role request.
 // The caller drives advance() from the monotonic election timer.
 export function queue(start, now) {
+	// Election-only queues have no handle to the real runner.
+	const simulated = start === null;
 	let current, pending, repair, until, running = false, stopping = false;
 	let result, applied;
 
@@ -17,15 +19,20 @@ export function queue(start, now) {
 			current = role;
 		pending = repair = null;
 		running = true;
-		start(role, mode, (errors) => {
+		function complete(errors) {
 			running = false;
 			if (mode == 'switch') {
-				result = role + (length(errors) ? ' — ' + join(' / ', errors) : ' OK');
+				result = role + (simulated ? ' SIMULATED' :
+					length(errors) ? ' — ' + join(' / ', errors) : ' OK');
 				applied = role;
 				until = now() + 3000;
 			}
 			advance();
-		});
+		}
+		if (simulated)
+			complete([]);
+		else
+			start(role, mode, complete);
 	}
 
 	function request(role) {
@@ -44,7 +51,7 @@ export function queue(start, now) {
 	}
 
 	function maintain(role) {
-		if (!stopping && !pending && (current || applied) == role) {
+		if (!simulated && !stopping && !pending && (current || applied) == role) {
 			repair = role;
 			advance();
 		}

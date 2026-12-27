@@ -43,6 +43,32 @@ def check_ra(master, client):
     return link
 
 
+def check_modes(a, b):
+    # Change the real MASTER into an even higher-ranked simulated voter.
+    # The remaining normal peer must take over, despite the identical cluster ID.
+    a.run('uci set routerha.main.mode=election && uci commit routerha && /etc/init.d/routerha reload')
+    sim = wait_for(a, lambda s: s['state'] == 'running' and s['mode'] == 'election' and
+                   s['execution']['last_result'] == 'MASTER SIMULATED')
+    assert not sim['peers'] and 'gateway' not in sim
+    assert not stable(b, 'MASTER')['peers']
+    a.run('test ! -e /sys/class/net/ha-lan && ping -W 3 -c 1 192.0.2.1')
+    actions = a.run('cat /tmp/transitions')
+    assert actions.endswith('BACKUP'), actions
+    print('ok: previous real master demoted, same cluster ID isolated across modes')
+
+    # A simulation cannot bypass the full normal-mode startup checks.
+    a.run('uci set routerha.main.mode=normal && uci delete routerha.gateway.macaddr && '
+          'uci commit routerha && /etc/init.d/routerha reload')
+    wait_for(a, lambda s: s['state'] == 'blocked' and s['mode'] == 'normal' and s['alerts'])
+    assert a.run('cat /tmp/transitions') == actions
+    a.run('uci set routerha.gateway.macaddr=02:00:00:00:01:01 && uci set routerha.main.preempt=0 && '
+          'uci commit routerha && /etc/init.d/routerha reload')
+    wait_for(a, lambda s: s.get('master_ip') == b.ip and s.get('startup_remaining_ms') is None)
+    assert stable(a, 'BACKUP')['mode'] == 'normal'
+    assert a.run('cat /tmp/transitions') == actions + '\nBACKUP'
+    print('ok: full preflight and fresh BACKUP required on return to normal mode')
+
+
 def test_pair(a, b):
     for node in (a, b):
         node.run('ubus -t 10 wait_for routerha')
@@ -91,7 +117,8 @@ def test_pair(a, b):
     stable(a, 'MASTER')
     stable(b, 'BACKUP')
     print('ok: delayed preemption')
-    for node in (b, a):
+    check_modes(a, b)
+    for node in (a, b):
         node.run('apk --no-network del luci-app-routerha', timeout=60)
         assert status(node)['state'] == 'running'
         node.run('apk --no-network del routerha', timeout=60)

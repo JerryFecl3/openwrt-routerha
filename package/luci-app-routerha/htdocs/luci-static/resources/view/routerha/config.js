@@ -16,7 +16,9 @@ function selectable(name) {
 	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) && !protectedServices.has(name);
 }
 
-async function editScript() {
+async function editScript(electionOnly) {
+	if (electionOnly())
+		return;
 	let script;
 	try {
 		script = await fs.read(hookPath);
@@ -37,7 +39,7 @@ async function editScript() {
 				click: ui.createHandlerFn(null, async () => {
 					const value = editor.getValue().replace(/\r\n?/g, '\n');
 					try {
-						if (script !== value)
+						if (!electionOnly() && script !== value)
 							await fs.write(hookPath, value, 0o700);
 						ui.hideModal();
 					}
@@ -63,7 +65,7 @@ function fragment(section, id, title) {
 	const field = section.option(form.TextValue, '_' + id, title);
 	field.rows = 6;
 	field.monospace = true;
-	field.load = () => dhcp.format(uci.get('routerha', id));
+	field.load = () => dhcp.format(uci.get('routerha', id) || {});
 	// Both editors are validated together before updating their native UCI options.
 	field.write = field.remove = () => {};
 	return field;
@@ -88,7 +90,6 @@ return view.extend({
 
 	async render({ report, services }) {
 		const map = new form.Map('routerha', 'RouterHA');
-		map.tabbed = true;
 		const networks = uci.sections('network', 'interface').map(s => s['.name'])
 			.filter(name => ![ 'loopback', 'lan_share' ].includes(name));
 		// Keep missing interfaces visible. A save must never silently reassign the management link.
@@ -100,11 +101,35 @@ return view.extend({
 					option.value(name, name + ' (' + _('Unavailable') + ')');
 		};
 
-		const main = map.section(form.NamedSection, 'main', 'global', _('Cluster'));
+		const settings = map.section(form.NamedSection, 'main', 'global');
+		settings.tab('cluster', _('Cluster'));
+		const main = { option: (...args) => settings.taboption('cluster', ...args) };
+		const mode = required(main, form.ListValue, 'mode', _('Operating mode'),
+			_('Election-only nodes exchange real heartbeats and elect a master only among themselves. Local actions are simulated. Switching from a running normal instance first performs its real BACKUP actions.'));
+		mode.value('normal', _('Normal'));
+		mode.value('election', _('Election only'));
+		mode.default = 'normal';
+		const electionOnly = () => mode.formvalue('main') === 'election';
+		// Do not show stale gateway errors after choosing election only.
+		const checks = diagnostics(report);
+		const showChecks = value => { checks.hidden = !!report?.mode && report.mode !== value; };
+		showChecks(uci.get('routerha', 'main', 'mode') ?? mode.default);
+		mode.onchange = (ev, sid, value) => showChecks(value);
+
+		function businessTab(tab, title, ...args) {
+			settings.tab(tab, title);
+			const field = settings.taboption(tab, form.SectionValue, '_' + tab, ...args);
+			field.depends('mode', 'normal');
+			// SectionValue.parse() delegates even when the whole tab is hidden.
+			const parse = field.parse.bind(field);
+			field.parse = sid => electionOnly() ? Promise.resolve() : parse(sid);
+			return field.subsection;
+		}
+
 		const enabled = required(main, form.Flag, 'enabled', _('Enable RouterHA'),
-			_('Startup immediately applies the BACKUP actions. Check the selected interfaces and services before enabling.'));
+			_('Normal mode immediately applies BACKUP actions at startup. Check the selected interfaces and services first.'));
 		const base = required(main, form.ListValue, 'interface', _('Management and heartbeat interface'),
-			_('Keep a unique management IPv4 address on each node and disable DHCP and RA on this interface.'));
+			_('Use a unique management IPv4 address on each node. Normal mode also requires DHCP and RA to be disabled on this interface.'));
 		addNetworks(base, uci.get('routerha', 'main', 'interface'));
 
 		const cluster = main.option(form.Value, 'cluster_id', _('Cluster ID'),
@@ -126,7 +151,7 @@ return view.extend({
 		delay.depends('preempt', '1');
 		delay.retain = true;
 
-		const gateway = map.section(form.NamedSection, 'gateway', 'gateway', _('Shared gateway'),
+		const gateway = businessTab('gateway', _('Shared gateway'), form.NamedSection, 'gateway', 'gateway', null,
 			_('Use the same gateway addresses and MAC on all nodes. The shared IPv4 address must be in the management subnet.'));
 		const ip = gateway.option(form.Value, 'ipaddr', _('Shared IPv4 address / prefix'));
 		ip.placeholder = '192.0.2.1/24';
@@ -143,21 +168,21 @@ return view.extend({
 		ip6.placeholder = 'fd42:100::1/64';
 		ip6.datatype = 'and(cidr6,ip6ula)';
 
-		const server = map.section(form.NamedSection, 'ipv4', 'dhcp', _('DHCP and RA'),
+		const server = businessTab('dhcp', _('DHCP and RA'), form.NamedSection, 'ipv4', 'dhcp', null,
 			_('Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically.'));
 		const ipv4 = required(server, form.Flag, 'enabled', _('Enable DHCPv4 on the shared gateway'));
 		const v4 = fragment(server, 'ipv4', _('DHCPv4 options'));
 		const v6 = fragment(server, 'ipv6', _('IPv6, RA and DHCPv6 options'));
 		v6.description = _('These options take effect when IPv6 is enabled on the Shared gateway tab.');
 
-		const managed = map.section(form.NamedSection, 'managed', 'interface', _('Role switching'));
+		const managed = businessTab('managed', _('Role switching'), form.NamedSection, 'managed', 'interface');
 		const interfaces = managed.option(form.MultiValue, 'network', _('Managed interfaces'),
 			_('Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. Do not select the management interface.'));
 		addNetworks(interfaces, uci.get('routerha', 'managed', 'network'));
 		const script = managed.option(form.Button, '_script', _('Edit supplemental script'));
-		script.onclick = editScript;
+		script.onclick = () => editScript(electionOnly);
 
-		const table = map.section(form.TableSection, 'service', _('Services'),
+		const table = businessTab('services', _('Services'), form.TableSection, 'service', null,
 			_('Services run in the order shown. Unlisted services are left alone.'));
 		table.anonymous = table.addremove = table.sortable = true;
 		const service = required(table, form.Value, 'name', _('Service'));
@@ -178,15 +203,22 @@ return view.extend({
 
 		const parse = map.parse.bind(map);
 		map.parse = async () => {
-			if (enabled.formvalue('main') === '1' &&
-			    (!cluster.formvalue('main') || !ip.formvalue('gateway') || !mac.formvalue('gateway')))
-				throw new TypeError(_('Set the cluster ID, shared IPv4 address and shared MAC before enabling RouterHA.'));
+			const active = enabled.formvalue('main') === '1';
+			if (active && !cluster.formvalue('main'))
+				throw new TypeError(_('Set the cluster ID before enabling RouterHA.'));
+			if (active && !networks.includes(base.formvalue('main')))
+				throw new TypeError(_('Choose an existing management and heartbeat interface.'));
+			if (electionOnly())
+				return parse();
+
+			if (active && (!ip.formvalue('gateway') || !mac.formvalue('gateway')))
+				throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling normal mode.'));
 			if (ipv6.formvalue('gateway') === '1' && !ip6.formvalue('gateway'))
 				throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
 			const selected = L.toArray(interfaces.formvalue('managed'));
 			if (selected.includes(base.formvalue('main')))
 				throw new TypeError(_('The management interface cannot be managed by RouterHA.'));
-			if (enabled.formvalue('main') === '1' && [base.formvalue('main'), ...selected].some(name => !networks.includes(name)))
+			if (active && selected.some(name => !networks.includes(name)))
 				throw new TypeError(_('Choose existing interfaces other than loopback and lan_share.'));
 			const names = table.cfgsections().map(sid => service.formvalue(sid)).filter(Boolean);
 			if (!names.every(selectable))
@@ -207,7 +239,7 @@ return view.extend({
 
 		return E('div', {}, [
 			E('a', { href: L.url('admin', 'status', 'routerha') }, [ _('View RouterHA status') ]),
-			diagnostics(report),
+			checks,
 			await map.render()
 		]);
 	}

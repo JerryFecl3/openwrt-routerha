@@ -16,6 +16,7 @@ function check() {
 	return validate(c, live, true, 'router', () => true);
 }
 assert(!check().cfg.enabled);
+assert(check().cfg.mode === 'normal');
 assert(length(check().errors));
 c.set('network','lan','interface');
 c.set('network','lan','device','eth0');
@@ -72,6 +73,34 @@ reject('routerha',id,'name','../sh');
 reject('routerha',id,'master','custom');
 reject('routerha',id,'name','routerha');
 assert(!length(check().errors));
+
+// Legacy configurations have no mode. Typos must never silently enable actions.
+c.delete('routerha','main','mode');
+assert(check().cfg.mode === 'normal' && !length(check().errors));
+reject('routerha','main','mode','electon');
+c.set('routerha','main','mode','election');
+c.set('dhcp','lan','ignore','0');
+c.set('dhcp','lan','ra','server');
+c.delete('firewall','trusted');
+c.set('routerha','managed','network',['lan']);
+c.set('routerha',id,'name','missing');
+c.set('routerha','gateway','ipaddr','invalid');
+function electionOnly() {
+	let data = validate(c, live, false, 'router', () => die('queried a business service'));
+	assert(!length(data.errors) && !length(data.warnings), sprintf('%J', data));
+	assert(data.cfg.mode === 'election' && data.cfg.ip == '192.0.2.9');
+	for (let key in ['networks','services','gateway','dhcp','zone'])
+		assert(!exists(data.cfg,key));
+}
+electionOnly();
+for (let sid in ['managed','gateway','ipv4','ipv6',id])
+	c.delete('routerha',sid);
+electionOnly();
+reject('routerha','main','interface','wan');
+reject('routerha','main','cluster_id','abc');
+reject('routerha','main','priority','0');
+reject('routerha','main','preempt_delay','3601');
+reject('routerha','main','mode','normal');
 for (let name in files)
 	fs.unlink(dir + '/' + name);
 fs.rmdir(dir + '/delta');

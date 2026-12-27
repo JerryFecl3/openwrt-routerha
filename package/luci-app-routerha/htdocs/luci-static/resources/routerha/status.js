@@ -35,20 +35,25 @@ function summary(data, compact = true) {
 		return notice(_('RouterHA status unavailable'));
 
 	const items = [];
+	const election = data.mode === 'election';
+	if (election)
+		items.push(E('p', { 'class': 'alert-message notice' }, [ _('Election only · Simulated actions') ]));
+
 	if (data.state === 'running') {
 		const nodes = [ data.local, ...data.peers ];
 		const masters = nodes.filter(n => n.role === 'MASTER');
 		const gateway = data.gateway;
 		const rows = [
 			[ _('Local role'), roleLabel(data.local.role) ],
-			[ _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
-			[ _('Visible nodes'), nodes.length ],
-			[ _('Shared gateway on this node'), gateway?.ipaddr ?
-				gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]
+			[ election ? _('Elected master') : _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
+			[ _('Visible nodes'), nodes.length ]
 		];
 
+		if (!election)
+			rows.push([ _('Shared gateway on this node'), gateway?.ipaddr ?
+				gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]);
 		if (compact && data.execution?.current)
-			rows.push([ _('Action in progress'), data.execution.current ]);
+			rows.push([ election ? _('Simulated action') : _('Action in progress'), data.execution.current ]);
 		items.push(table([], rows));
 
 		if (masters.length > 1)
@@ -104,7 +109,7 @@ return baseclass.extend({
 			]))));
 
 			const exec = data.execution;
-			blocks.push(section(_('Local transitions'), table([], [
+			blocks.push(section(data.mode === 'election' ? _('Simulated transitions') : _('Local transitions'), table([], [
 				[ _('Preemption delay remaining'), duration(data.preempt_remaining_ms) ],
 				[ _('Action in progress'), exec?.current ],
 				[ _('Pending action'), exec?.pending ],
@@ -113,7 +118,7 @@ return baseclass.extend({
 			])));
 		}
 
-		if (Array.isArray(data?.resources) && data.resources.length)
+		if (data?.mode !== 'election' && Array.isArray(data?.resources) && data.resources.length)
 			blocks.push(section(_('Local resources'), table([ _('Resource'), _('Observed state') ],
 				data.resources.map(r => [ r?.name, r?.state ]))));
 

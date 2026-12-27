@@ -147,14 +147,38 @@ msgstr "集群"
 msgid "Enable RouterHA"
 msgstr "启用 RouterHA"
 
-msgid "Startup immediately applies the BACKUP actions. Check the selected interfaces and services before enabling."
-msgstr "启动后会立即执行切备动作。启用前请核对选中的接口和服务。"
+msgid "Operating mode"
+msgstr "运行模式"
+
+msgid "Normal"
+msgstr "正常模式"
+
+msgid "Election only"
+msgstr "仅选举模式"
+
+msgid "Election-only nodes exchange real heartbeats and elect a master only among themselves. Local actions are simulated. Switching from a running normal instance first performs its real BACKUP actions."
+msgstr "仅选举模式会收发真实心跳，只与同模式节点选举主机。本机仅模拟切换，保留业务配置，不操作接口、服务或脚本。从正在运行的正常模式切入时，会先按原配置实际执行一次切备。"
+
+msgid "Election only · Simulated actions"
+msgstr "仅选举模式 · 切换动作仅模拟执行"
+
+msgid "Elected master"
+msgstr "当选主节点"
+
+msgid "Simulated action"
+msgstr "正在模拟的动作"
+
+msgid "Simulated transitions"
+msgstr "模拟切换进度"
+
+msgid "Normal mode immediately applies BACKUP actions at startup. Check the selected interfaces and services first."
+msgstr "正常模式启动后会立即执行切备动作。启用前请核对选中的接口和服务。"
 
 msgid "Management and heartbeat interface"
 msgstr "管理与心跳接口"
 
-msgid "Keep a unique management IPv4 address on each node and disable DHCP and RA on this interface."
-msgstr "每个节点使用独立的管理 IPv4 地址，并在此接口上关闭 DHCP 和 RA 服务。"
+msgid "Use a unique management IPv4 address on each node. Normal mode also requires DHCP and RA to be disabled on this interface."
+msgstr "每个节点使用独立的管理 IPv4 地址。正常模式还要求在此接口上关闭 DHCP 和 RA 服务。"
 
 msgid "Cluster ID"
 msgstr "集群标识"
@@ -261,8 +285,14 @@ msgstr "启用自启并重启"
 msgid "Disable and stop"
 msgstr "禁用自启并停止"
 
-msgid "Set the cluster ID, shared IPv4 address and shared MAC before enabling RouterHA."
-msgstr "启用 RouterHA 前请设置集群标识、共享 IPv4 地址和共享 MAC 地址。"
+msgid "Set the cluster ID before enabling RouterHA."
+msgstr "启用 RouterHA 前请设置集群标识。"
+
+msgid "Choose an existing management and heartbeat interface."
+msgstr "请选择已有的管理与心跳接口。"
+
+msgid "Set the shared IPv4 address and shared MAC before enabling normal mode."
+msgstr "启用正常模式前请设置共享 IPv4 地址和共享 MAC 地址。"
 
 msgid "A static ULA with prefix is required for shared IPv6."
 msgstr "启用共享 IPv6 时须填写静态 ULA 地址和前缀长度。"

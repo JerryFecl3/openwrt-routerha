@@ -106,3 +106,30 @@ test('details show observed resources and all alerts, overview stays compact', a
 	for (const item of ['First warning', 'Second warning', 'lan_share', '1.7 s'])
 		assert.ok(detail.includes(item));
 });
+
+test('election-only overview and details identify simulation and hide actual resources', async () => {
+	const ctx = setup();
+	ctx.data = { ...snapshot, mode: 'election', resources: [], execution: {
+		current: 'BACKUP', pending: 'MASTER', protection_remaining_ms: 1700, last_result: 'BACKUP SIMULATED'
+	} };
+	const page = ctx.page.render(await ctx.page.load());
+	const brief = await ctx.summary();
+	const detail = JSON.stringify(page);
+	for (const display of [brief, detail]) {
+		assert.match(display, /Election only · Simulated actions/);
+		assert.match(display, /Elected master/);
+		assert.doesNotMatch(display, /Shared gateway|Local resources/);
+	}
+	assert.match(brief, /Simulated action/);
+	for (const item of ['Simulated transitions', '1.7 s', 'BACKUP SIMULATED', peer.hostname])
+		assert.ok(detail.includes(item));
+
+	ctx.data.gateway = { ipaddr: '192.0.2.1/24', up: true };
+	ctx.data.resources = [{ name: 'lan_share', state: 'up' }];
+	await ctx.refresh();
+	assert.doesNotMatch(JSON.stringify(page), /lan_share|192\.0\.2\.1\//);
+	ctx.data.mode = 'normal';
+	await ctx.refresh();
+	assert.match(JSON.stringify(page), /Shared gateway on this node/);
+	assert.doesNotMatch(JSON.stringify(page), /Election only/);
+});

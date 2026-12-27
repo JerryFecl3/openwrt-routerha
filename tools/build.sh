@@ -15,7 +15,7 @@ fi
 cd "$sdk"
 stage=package/routerha-suite
 mkdir "$stage"   # refuse to replace existing sources
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf -- "$sdk/$stage"' EXIT
 cp -R "$project/package/." "$stage/"
 # Preserve an existing configuration. A fresh SDK only needs these two packages.
 if [ ! -f .config ]; then

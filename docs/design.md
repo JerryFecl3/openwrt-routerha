@@ -1,6 +1,6 @@
-# OpenWrt 主备高可用插件设计
+# RouterHA · OpenWrt 主备高可用插件设计
 
-[openwrt-ha](../README.md) · **第一版功能设计 · 2026-12-28 · 供开发与验收使用**
+[openwrt-routerha](../README.md) · **第一版功能设计 · 2026-12-28 · 供开发与验收使用**
 
 同一二层网络中的两台或多台 OpenWrt 路由器共用一个业务网关。每台路由器始终保留独立的管理入口，只有当选的主节点承载共享网关和用户指定的业务。网关切换时保持 IP 和 MAC 一致，减少客户端对 ARP 更新和重新获取地址的依赖。
 
@@ -21,6 +21,8 @@
 面向 OpenWrt 25.12 及后续稳定版，覆盖 x86 和 ARM，支持单网口、网桥及 VLAN 部署。各节点独立运行，无需外部控制器。第一版借鉴 VRRP 的主备模型，使用自定义 IPv4 UDP 广播协议，不依赖 Keepalived，不要求与 VRRP 互通。
 
 一个常驻 ucode 主进程使用 uloop 处理定时器、报文和异步任务，通过 ubus 为 LuCI 提供状态和操作入口。原生 netifd、fw4、dnsmasq、odhcpd 和服务脚本继续承担各自的系统功能。
+
+RouterHA 的服务名、UCI 配置名、ubus 对象和日志标识统一使用 `routerha`。配置文件为 `/etc/config/routerha`，服务脚本为 `/etc/init.d/routerha`。程序目录为 `/usr/share/routerha/`，运行时目录为 `/var/run/routerha/`。LuCI 页面入口为 `admin/services/routerha`。
 
 | 部分 | 职责 | 边界 |
 |---|---|---|
@@ -59,7 +61,7 @@
 | 用户列出的服务与补充脚本 | 只在角色切换时按配置执行。脚本中的自定义操作由用户显式定义 |
 | 未选接口、未列服务、全局 DNS、静态租约、其他防火墙规则 | 不干预 |
 
-首次启用先检查同名冲突。使用固定的 UCI 段名、归属标记（例如 `ha_managed=1`）和 HA 的创建记录识别资源。确认归属后，缺失就创建、参数错误就修正、无法修复就重建，无需用户逐次确认。仅凭同名无法确认归属时，报告冲突，不覆盖、不删除。
+首次启用先检查同名冲突。使用固定的 UCI 段名、归属标记（例如 `routerha_managed=1`）和 HA 的创建记录识别资源。确认归属后，缺失就创建、参数错误就修正、无法修复就重建，无需用户逐次确认。仅凭同名无法确认归属时，报告冲突，不覆盖、不删除。
 
 修复或卸载时直接处理对应 UCI 段。LuCI 的通用删除接口操作可能连带删除 DHCP、路由、无线及防火墙引用，应避免调用。用户主动删除时已经丢失的外部配置不在 HA 的恢复范围内。
 
@@ -136,7 +138,7 @@ config device 'ha_lan'
     option ifname 'br-lan'
     option mode 'bridge'
     option macaddr '02:00:00:00:01:01'
-    option ha_managed '1'
+    option routerha_managed '1'
 
 config interface 'lan_share'
     option device 'ha-lan'
@@ -147,7 +149,7 @@ config interface 'lan_share'
     option metric '10'
     option auto '0'
     option disabled '1'
-    option ha_managed '1'
+    option routerha_managed '1'
 ```
 
 这里展示了启用静态 IPv6 的 BACKUP。基础接口由用户选择，MACVLAN 的父设备取该接口实际使用的二层设备。共享 MAC 与各节点基础设备的 MAC 必须区分。若沿用旧网关 MAC，应先由用户解除原设备上的同 MAC 占用。
@@ -197,7 +199,7 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 | IPTVHelper、rtp2httpd、QEMU Guest Agent | 保留自身策略 | 保留自身策略 |
 | dnsmasq、odhcpd | 由系统随接口和配置联动 | 保留其他接口所需的服务 |
 
-提供一个可选的全局 Shell 脚本，由有权限的管理员在 LuCI 编辑。每次角色动作在标准服务操作前调用一次，以 `MASTER` 或 `BACKUP` 作为参数。脚本路径暂以 `/etc/ha/custom.sh` 为例。脚本用于同步 Nikki、TinyProxy 或指定 DDNS 实例内部的开关，插件不硬编码第三方 UCI 字段。
+提供一个可选的全局 Shell 脚本，由有权限的管理员在 LuCI 编辑。每次角色动作在标准服务操作前调用一次，以 `MASTER` 或 `BACKUP` 作为参数。脚本路径为 `/etc/routerha/custom.sh`。脚本用于同步 Nikki、TinyProxy 或指定 DDNS 实例内部的开关，插件不硬编码第三方 UCI 字段。
 
 脚本以 root 权限执行，应可重复调用，避免脱离执行器的后台任务。脚本与单项服务失败均需记录，继续处理其他独立步骤，不触发选举或自动退备。巡检不执行补充脚本，不强制拉起用户手动停止的服务。服务自身的故障恢复仍由系统或应用负责。
 
@@ -219,9 +221,10 @@ LuCI 应展示本机和已知节点的身份、优先级、角色及最后心跳
 
 ## 9. 安装、升级和卸载
 
-- 使用 OpenWrt 原生 Makefile，通过已有 `openwrt-feed` 发布。尽量用包依赖声明 MACVLAN 内核支持和所需 ucode 模块，安装后仍检查实际能力。具体包名和拆分尚未确定。
+- 核心包 `routerha` 可以独立运行。LuCI 包 `luci-app-routerha` 依赖核心包。两个包使用相同版本，同批构建和发布。
+- 使用 OpenWrt 原生 Makefile，计划通过已有 `openwrt-feed` 发布。尽量用包依赖声明 MACVLAN 内核支持和所需 ucode 模块，安装后仍检查实际能力。
 - 首次启用前，用户准备独立的管理地址、心跳连通性和基础 LAN 的 DHCP、RA 设置。HA 检查冲突并生成自有配置。用户勾选的业务接口和服务在角色动作中按授权处理。
-- 停止服务执行退备并保留自有配置。普通升级不得执行卸载清理。若前后端分包，单独卸载 LuCI 前端也不清理网络资源。
+- 停止服务执行退备并保留自有配置。普通升级不得执行卸载清理。单独卸载 LuCI 前端也不清理网络资源。
 - 正式卸载主程序时，通过 APK 卸载钩子停止接收新动作、执行退备并退出，再清理 HA 创建的共享 DHCP 段、防火墙引用、共享接口、MACVLAN 定义及专属路由、规则和 FDB。清理逻辑可重复运行。
 - 不回写用户原有接口历史配置，不自动恢复原 LAN 的 DHCP 或共享网关。停止时按退备处理可能留下禁用的业务口。卸载前应确保替代网关已接管，恢复单机使用需由用户明确配置。
 
@@ -237,7 +240,7 @@ LuCI 应展示本机和已知节点的身份、优先级、角色及最后心跳
 | 角色与业务 | 切换中、保护期或执行失败时对外通告什么，怎样区分当选、正在执行和实际已提供网关 |
 | 启动与恢复 | 初次进入 BACKUP 是否执行整套动作，HA 或 netifd 重启时怎样恢复并尊重手动停用，STOP 如何处理在途动作及候选 |
 | 超时和重试 | 脚本、服务、网络操作的超时值，失败后重试范围以及防止旧子进程遗留的办法 |
-| 工程接口 | 包拆分、UCI 字段、ubus 方法及权限、LuCI 布局、检查周期和日志容量 |
+| 工程接口 | UCI 字段、ubus 方法及权限、LuCI 布局、检查周期和日志容量 |
 
 ## 11. 验证依据与验收清单
 

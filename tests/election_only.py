@@ -10,6 +10,10 @@ def setup(node):
     node.run('ubus -t 10 wait_for routerha')
     initial = status(node)
     assert initial['state'] == 'disabled' and initial['mode'] == 'normal', initial
+    # The HTTP ubus bridge adds an optional session argument to both calls.
+    session = """ '{"ubus_rpc_session":"00000000000000000000000000000000"}'"""
+    assert node.json('ubus call routerha status' + session) == initial
+    assert node.json('ubus call routerha check' + session) == node.json('ubus call routerha check')
     # No shared gateway, and deliberately incompatible settings for normal mode.
     node.run('set -e; uci set dhcp.lan.ignore=0; uci set dhcp.lan.dhcpv4=server; '
              'uci commit dhcp; uci set network.probe=interface; uci set network.probe.proto=none; '

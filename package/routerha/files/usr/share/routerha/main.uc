@@ -232,9 +232,12 @@ const signals = [
 	uloop.signal('SIGTERM', stop), uloop.signal('SIGINT', stop),
 	uloop.signal('SIGHUP', () => { reload = true; })
 ];
+// The LuCI RPC bridge adds this string after checking ACLs. Direct ubus
+// callers omit it. Never read, log or echo the session identifier.
+const rpcArgs = { ubus_rpc_session: '' };
 const object = bus.publish('routerha', {
-	status: { call: req => { req.reply(status()); } },
-	check: { call: req => {
+	status: { args: rpcArgs, call: req => { req.reply(status()); } },
+	check: { args: rpcArgs, call: req => {
 		inspectNow(false);
 		req.reply({ mode:report.cfg.mode, errors:report.errors, warnings:report.warnings });
 	} }

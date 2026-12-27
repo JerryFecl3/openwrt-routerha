@@ -64,46 +64,12 @@ function hostPart(ip, bits) {
 	return value & ((1 << (32 - bits)) - 1);
 }
 
-export function validate(c, live, macvlan, hostname, serviceExists) {
-	let errors = [], warnings = [];
-	let raw = c.get_all('routerha') || {};
-	let main = raw.main || {};
-	if (main['.type'] !== 'global')
-		push(errors, '缺少或无效的配置段 routerha.main');
-	let name = main.interface, base = c.get_all('network', name || 'lan');
-	let cfg = {
-		mode: main.mode ?? 'normal',
-		enabled: on(main.enabled), interface: name, cluster_id: main.cluster_id,
-		hostname: hostname, priority: int(main.priority ?? '100', 10),
-		preempt: on(main.preempt), preempt_delay: int(main.preempt_delay ?? '10', 10)
-	};
-	let runtime = live[name] || {}, addresses = runtime['ipv4-address'] || [];
-	cfg.device = runtime.l3_device || runtime.device;
-	cfg.ip = addresses[0]?.address;
-	cfg.prefix = addresses[0]?.mask;
-	if (cfg.mode !== 'normal' && cfg.mode !== 'election')
-		push(errors, '运行模式必须为 normal 或 election');
-	if (!match(main.cluster_id || '', /^[0-9a-f]{16}$/))
-		push(errors, '集群标识应为 16 位小写十六进制字符');
-	if (!number(main.priority ?? '100', 1, 254) || !number(main.preempt_delay ?? '10', 0, 3600))
-		push(errors, '优先级应为 1～254，抢占延迟应为 0～3600 秒');
-	if (!match(name || '', /^[A-Za-z0-9_]+$/) || index(['lo','loopback','lan_share'], name) >= 0 ||
-	    base?.['.type'] != 'interface' || !runtime.up || !match(cfg.device || '', /^[a-zA-Z0-9_.-]{1,15}$/) ||
-	    index(['lo','ha-lan'], cfg.device) >= 0 || !cfg.ip || cfg.prefix < 1 || cfg.prefix > 30)
-		push(errors, '基础接口须常驻，具有有效的管理 IPv4 地址和设备');
-	if (length(addresses) > 1)
-		push(warnings, '基础接口有多个地址，心跳使用第一个 IPv4 地址 ' + cfg.ip);
-
-	// An election-only snapshot never carries authority over any business resource.
-	if (cfg.mode !== 'normal')
-		return { cfg, errors, warnings };
-
-	for (let id, kind in { gateway:'gateway', ipv4:'dhcp', ipv6:'dhcp', managed:'interface' })
+function checkGateway(c, raw, cfg, live, macvlan, errors, warnings) {
+	let name = cfg.interface, runtime = live[name] || {}, base = c.get_all('network', name || 'lan');
+	for (let id, kind in { gateway:'gateway', ipv4:'dhcp', ipv6:'dhcp' })
 		if (raw[id]?.['.type'] !== kind)
 			push(errors, '缺少或无效的配置段 routerha.' + id);
 	let gw = raw.gateway || {};
-	cfg.networks = list(raw.managed?.network);
-	cfg.services = [];
 	cfg.gateway = { ipaddr: gw.ipaddr, macaddr: lc(gw.macaddr || ''), metric: gw.metric ?? '10',
 		ip6addr: on(gw.ipv6) ? gw.ip6addr : null };
 	if (!macvlan)
@@ -161,8 +127,13 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 	if (length(zones) != 1)
 		push(errors, '基础接口必须属于唯一的防火墙区域');
 	cfg.zone = zones[0];
+}
 
-	let blocked = protection(c, live)(name, cfg.device);
+function checkInterfaces(c, raw, cfg, live, errors, warnings) {
+	if (raw.managed?.['.type'] !== 'interface')
+		push(errors, '缺少或无效的配置段 routerha.managed');
+	cfg.networks = list(raw.managed?.network);
+	let blocked = protection(c, live)(cfg.interface, cfg.device);
 	for (let n in cfg.networks) {
 		let iface = c.get_all('network', n);
 		if (!match(n, /^[a-zA-Z0-9_]+$/) || blocked[n] || iface?.['.type'] != 'interface')
@@ -172,6 +143,9 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 	}
 	if (length(uniq(cfg.networks)) != length(cfg.networks))
 		push(errors, '受控接口重复');
+}
+
+function checkServices(c, cfg, serviceExists, errors) {
 	c.foreach('routerha', 'service', s => {
 		if (!match(s.name || '', /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) ||
 		    index(protected, s.name) >= 0 || !serviceExists(s.name) ||
@@ -181,6 +155,48 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 		else
 			push(cfg.services, { name:s.name, master:s.master || 'none', backup:s.backup || 'none' });
 	});
+}
+
+export function validate(c, live, macvlan, hostname, serviceExists) {
+	let errors = [], warnings = [];
+	let raw = c.get_all('routerha') || {};
+	let main = raw.main || {};
+	if (main['.type'] !== 'global')
+		push(errors, '缺少或无效的配置段 routerha.main');
+	let name = main.interface, base = c.get_all('network', name || 'lan');
+	let cfg = {
+		modules: { gateway:on(main.gateway), interfaces:on(main.interfaces),
+			services:on(main.services), scripts:on(main.scripts) },
+		networks: [], services: [],
+		enabled: on(main.enabled), interface: name, cluster_id: main.cluster_id,
+		hostname: hostname, priority: int(main.priority ?? '100', 10),
+		preempt: on(main.preempt), preempt_delay: int(main.preempt_delay ?? '10', 10)
+	};
+	let runtime = live[name] || {}, addresses = runtime['ipv4-address'] || [];
+	cfg.device = runtime.l3_device || runtime.device;
+	cfg.ip = addresses[0]?.address;
+	cfg.prefix = addresses[0]?.mask;
+	for (let key in cfg.modules)
+		if (index(['0','1'], main[key]) < 0)
+			push(errors, '模块开关须为 0 或 1: ' + key);
+	if ((cfg.enabled || main.cluster_id) && !match(main.cluster_id || '', /^[0-9a-f]{16}$/))
+		push(errors, '集群标识应为 16 位小写十六进制字符');
+	if (!number(main.priority ?? '100', 1, 254) || !number(main.preempt_delay ?? '10', 0, 3600))
+		push(errors, '优先级应为 1～254，抢占延迟应为 0～3600 秒');
+	if (!match(name || '', /^[A-Za-z0-9_]+$/) || index(['lo','loopback','lan_share'], name) >= 0 ||
+	    base?.['.type'] != 'interface' || !runtime.up || !match(cfg.device || '', /^[a-zA-Z0-9_.-]{1,15}$/) ||
+	    index(['lo','ha-lan'], cfg.device) >= 0 || !cfg.ip || cfg.prefix < 1 || cfg.prefix > 30)
+		push(errors, '基础接口须常驻，具有有效的管理 IPv4 地址和设备');
+	if (length(addresses) > 1)
+		push(warnings, '基础接口有多个地址，心跳使用第一个 IPv4 地址 ' + cfg.ip);
+
+	// Disabled modules retain their UCI data but grant no execution authority.
+	if (cfg.modules.gateway)
+		checkGateway(c, raw, cfg, live, macvlan, errors, warnings);
+	if (cfg.modules.interfaces)
+		checkInterfaces(c, raw, cfg, live, errors, warnings);
+	if (cfg.modules.services)
+		checkServices(c, cfg, serviceExists, errors);
 	return { cfg, errors, warnings };
 }
 
@@ -194,7 +210,7 @@ export function read(bus, includeProtection) {
 	let c = uci.cursor('/etc/config', '/var/run/routerha/uci', '');
 	if (!c.load('routerha') || !c.get('routerha','main') || length(c.changes('routerha')?.routerha ?? []))
 		die('RouterHA 配置不可读或有未提交的改动');
-	let report = validate(c, live, fs.access('/sys/module/macvlan'),
+	let report = validate(c, live, on(c.get('routerha','main','gateway')) && fs.access('/sys/module/macvlan'),
 		trim(fs.readfile('/proc/sys/kernel/hostname') || ''), n => fs.access('/etc/init.d/' + n, 'x'));
 	if (includeProtection && data?.interface) {
 		let guard = protection(c, live);
@@ -204,14 +220,17 @@ export function read(bus, includeProtection) {
 			report.protection[id] = guard(id);
 		});
 	}
+	report.gatewayOff = c.get('routerha','main','gateway') === '0';
 	report.resources = [];
-	if (report.cfg.mode !== 'normal')
-		return report;
-	for (let name in ['lan_share', ...report.cfg.networks]) {
+	let names = [...report.cfg.networks];
+	if (report.cfg.gateway)
+		unshift(names, 'lan_share');
+	for (let name in names) {
 		let iface = live[name];
 		push(report.resources, { name, state: iface?.up ? 'UP' : iface?.pending ? 'PENDING' :
 			iface ? 'DOWN' : on(c.get('network', name, 'disabled')) ? 'DISABLED' : 'UNKNOWN' });
 	}
-	report.up = live.lan_share?.up ?? (on(c.get('network', 'lan_share', 'disabled')) ? false : null);
+	if (report.cfg.gateway)
+		report.up = live.lan_share?.up ?? (on(c.get('network', 'lan_share', 'disabled')) ? false : null);
 	return report;
 }

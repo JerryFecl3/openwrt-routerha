@@ -160,6 +160,7 @@ class Guest:
         """Write lab-only UCI defaults. Callers start or reload the daemon explicitly."""
         settings = {
             'main.enabled': 1,
+            'main.gateway': 1,
             'main.cluster_id': 'a82f6c39d1074eb2',
             'main.priority': 109 - self.number,
             'gateway.ipaddr': '192.0.2.1/24',

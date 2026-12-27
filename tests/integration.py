@@ -28,6 +28,15 @@ def stable(node, role):
     return data
 
 
+def check_dhcp(a, b):
+    try:
+        b.run('udhcpc -f -n -q -t 4 -T 2 -i eth0 -s /bin/true')
+    except RuntimeError:
+        print(a.run("logread | grep -E 'dnsmasq|routerha' | tail -40; uci show dhcp.lan_share; "
+                    "grep -E 'dhcp-range|no-dhcp-interface' /var/etc/dnsmasq.conf.*", check=False))
+        raise
+
+
 def check_ra(master, client):
     # Observe packets on the peer, independently of the router's UCI and ubus state.
     link = master.run("ip -6 -o addr show dev ha-lan scope link | awk '{print $4}'").split('/')[0]
@@ -43,30 +52,41 @@ def check_ra(master, client):
     return link
 
 
-def check_modes(a, b):
-    # Change the real MASTER into an even higher-ranked simulated voter.
-    # The remaining normal peer must take over, despite the identical cluster ID.
-    a.run('uci set routerha.main.mode=election && uci commit routerha && /etc/init.d/routerha reload')
-    sim = wait_for(a, lambda s: s['state'] == 'running' and s['mode'] == 'election' and
-                   s['execution']['last_result'] == 'MASTER SIMULATED')
-    assert not sim['peers'] and 'gateway' not in sim
-    assert not stable(b, 'MASTER')['peers']
-    a.run('test ! -e /sys/class/net/ha-lan && ping -W 3 -c 1 192.0.2.1')
+def check_modules(a, b):
+    # A live gateway must be retired before this node returns without actions.
+    a.run('uci set routerha.main.gateway=0; uci set routerha.main.scripts=0; '
+          'uci set routerha.main.preempt=0; uci set routerha.main.priority=90; '
+          'uci commit routerha; /etc/init.d/routerha reload')
+    idle = wait_for(a, lambda s: s['state'] == 'running' and not any(s['modules'].values()) and
+                    s.get('master_ip') == b.ip and len(s['peers']) == 1)
+    assert not idle.get('execution') and 'gateway' not in idle
+    assert len(stable(b, 'MASTER')['peers']) == 1
+    a.run('test ! -e /sys/class/net/ha-lan && ! uci -q get network.lan_share && '
+          'test ! -f /etc/routerha/network-owner && ! ip -4 rule | grep 29025 && '
+          '! ip -4 route show default | grep 192.0.2.1 && ping -W 3 -c 1 192.0.2.1')
     actions = a.run('cat /tmp/transitions')
     assert actions.endswith('BACKUP'), actions
-    print('ok: previous real master demoted, same cluster ID isolated across modes')
+    print('ok: old actions drained and gateway, membership and standby routes retired')
 
-    # A simulation cannot bypass the full normal-mode startup checks.
-    a.run('uci set routerha.main.mode=normal && uci delete routerha.gateway.macaddr && '
-          'uci commit routerha && /etc/init.d/routerha reload')
-    wait_for(a, lambda s: s['state'] == 'blocked' and s['mode'] == 'normal' and s['alerts'])
+    # An actionless node can win a real election and displace a gateway.
+    a.run('uci set routerha.main.priority=110; uci set routerha.main.preempt=1; '
+          'uci commit routerha; /etc/init.d/routerha reload')
+    wait_for(a, lambda s: s.get('master_ip') == a.ip)
+    assert stable(b, 'BACKUP')['master_ip'] == a.ip
+    a.run('test ! -e /sys/class/net/ha-lan')
     assert a.run('cat /tmp/transitions') == actions
-    a.run('uci set routerha.gateway.macaddr=02:00:00:00:01:01 && uci set routerha.main.preempt=0 && '
-          'uci commit routerha && /etc/init.d/routerha reload')
-    wait_for(a, lambda s: s.get('master_ip') == b.ip and s.get('startup_remaining_ms') is None)
-    assert stable(a, 'BACKUP')['mode'] == 'normal'
+    print('ok: same cluster, different modules, one master even without any active business')
+
+    a.run('uci set routerha.main.gateway=1; uci set routerha.main.scripts=1; '
+          'uci delete routerha.gateway.macaddr; uci commit routerha; /etc/init.d/routerha reload')
+    wait_for(a, lambda s: s['alerts'] and any('MAC' in msg for msg in s['alerts']))
+    assert a.run('cat /tmp/transitions') == actions
+    a.run('uci set routerha.gateway.macaddr=02:00:00:00:01:01; uci set routerha.main.preempt=0; '
+          'uci set routerha.main.priority=90; uci commit routerha; /etc/init.d/routerha reload')
+    wait_for(a, lambda s: s['modules']['gateway'] and s.get('master_ip') == b.ip)
+    stable(a, 'BACKUP')
     assert a.run('cat /tmp/transitions') == actions + '\nBACKUP'
-    print('ok: full preflight and fresh BACKUP required on return to normal mode')
+    print('ok: preflight and fresh BACKUP required on gateway re-enable')
 
 
 def test_pair(a, b):
@@ -75,10 +95,11 @@ def test_pair(a, b):
         assert status(node)['state'] == 'disabled'
         node.run('test ! -e /etc/routerha/network-owner && ! uci -q get network.lan_share')
         node.configure()
-        node.run('uci set routerha.ipv4.enabled=1; uci set routerha.gateway.ipv6=1; '
+        node.run('uci set routerha.main.scripts=1; uci set routerha.ipv4.enabled=1; uci set routerha.gateway.ipv6=1; '
                  'uci set routerha.ipv6.ra_mininterval=3; uci set routerha.ipv6.ra_maxinterval=5; '
                  'uci set routerha.gateway.ip6addr=fd42:100::1/64; uci commit routerha')
-        node.run('echo \'echo "$1" >> /tmp/transitions\' > /etc/routerha/custom.sh')
+        for role in ('master', 'backup'):
+            node.run(f"echo 'echo {role.upper()} >> /tmp/transitions' > /etc/routerha/{role}.sh")
         assert not node.json('ubus call routerha check')['errors']
     print('ok: opt-in installation, privileged preflight')
     for node in (a, b):
@@ -91,12 +112,7 @@ def test_pair(a, b):
     b.run('ping -c 1 -W 3 192.0.2.1 && ping -c 1 -W 3 192.0.2.9')
     a.run('ip -6 addr show dev ha-lan | grep -F fd42:100::1/64')
     b.run('ip -4 route show default | grep -F 192.0.2.1')
-    try:
-        b.run('udhcpc -f -n -q -t 4 -T 2 -i eth0 -s /bin/true')
-    except RuntimeError:
-        print(a.run("logread | grep -E 'dnsmasq|routerha' | tail -40; uci show dhcp.lan_share; "
-                    "grep -E 'dhcp-range|no-dhcp-interface' /var/etc/dnsmasq.conf.*", check=False))
-        raise
+    check_dhcp(a, b)
     b.run('ip -6 addr add fd42:100::2/64 dev eth0 nodad && ping6 -c 1 -W 3 fd42:100::1')
     b.run('ip -6 addr del fd42:100::2/64 dev eth0')
     link = check_ra(a, b)
@@ -110,6 +126,7 @@ def test_pair(a, b):
     a.run('/etc/init.d/routerha stop', timeout=60)
     stable(b, 'MASTER')
     a.run('test ! -d /sys/class/net/ha-lan && ping -W 3 -c 1 192.0.2.1')
+    check_dhcp(b, a)
     assert check_ra(b, a) == link
     print('ok: IPv6 router advertisements from the same link-local address before and after takeover')
     a.run('/etc/init.d/routerha start && ubus -t 10 wait_for routerha')
@@ -122,7 +139,7 @@ def test_pair(a, b):
     stable(a, 'MASTER')
     stable(b, 'BACKUP')
     print('ok: delayed preemption')
-    check_modes(a, b)
+    check_modules(a, b)
     for node in (a, b):
         node.run('apk --no-network del luci-app-routerha', timeout=60)
         assert status(node)['state'] == 'running'

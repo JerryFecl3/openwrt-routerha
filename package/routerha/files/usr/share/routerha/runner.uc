@@ -15,6 +15,10 @@ const supervise = 'exec 9>/var/run/routerha/step.lock; flock 9 || exit 125; ' +
 
 export function run(cfg, role, mode, finish) {
 	let steps = plan(cfg, role, mode);
+	if (!length(steps)) {
+		finish([]);
+		return;
+	}
 	let errors = [], serviceBudget = 45000;
 	// A worker orphaned by an unexpected daemon exit keeps its own snapshot.
 	let dir = fs.mkdtemp(root + 'job.XXXXXX');
@@ -33,11 +37,9 @@ export function run(cfg, role, mode, finish) {
 	function next() {
 		while (length(steps)) {
 			let step = shift(steps);
-			if (step.name == 'custom.sh' && !fs.stat('/etc/routerha/custom.sh'))
-				continue;
 			if (step.name == 'network')
 				push(step.args, dir);
-			let service = step.name != 'network' && step.name != 'custom.sh';
+			let service = step.name != 'network' && !step.hook;
 			if (service && serviceBudget < 1000) {
 				push(errors, step.name + ' 超出整轮服务时限');
 				continue;

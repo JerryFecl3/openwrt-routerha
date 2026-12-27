@@ -75,14 +75,17 @@ export function protection(c, live) {
 // Check again against the current UCI contents, even if the daemon already
 // validated this snapshot before waiting for its turn in the execution queue.
 export function applicable(c, cfg, errors, live) {
-	let zones = [];
-	c.foreach('firewall', 'zone', s => {
-		if (index(members(s.network), cfg.interface) >= 0)
-			push(zones, s['.name']);
-	});
-	let zone = length(zones) == 1 ? zones[0] : null;
-	if (!zone)
-		push(errors, '基础接口所属防火墙区域不存在或不唯一');
+	let zone;
+	if (cfg.gateway) {
+		let zones = [];
+		c.foreach('firewall', 'zone', s => {
+			if (index(members(s.network), cfg.interface) >= 0)
+				push(zones, s['.name']);
+		});
+		zone = length(zones) == 1 ? zones[0] : null;
+		if (!zone)
+			push(errors, '基础接口所属防火墙区域不存在或不唯一');
+	}
 
 	let networks = [];
 	let guard = protection(c, live);
@@ -192,12 +195,18 @@ export function stage(c, cfg, role, mode) {
 		return;
 	}
 
+	let disabled = role == 'BACKUP' ? '1' : null;
+	if (mode == 'switch')
+		for (let name in cfg.networks)
+			put(c, 'network', name, 'disabled', disabled);
+
+	if (!cfg.gateway)
+		return;
 	let gw = cfg.gateway;
 	let current = c.get_all('network', 'lan_share');
 	replaceSection(c, sections[0], {
 		name: 'ha-lan', type: 'macvlan', ifname: cfg.device, mode: 'bridge', macaddr: gw.macaddr
 	});
-	let disabled = role == 'BACKUP' ? '1' : null;
 	replaceSection(c, sections[1], {
 		device: 'ha-lan', proto: 'static', ipaddr: gw.ipaddr, ip6addr: gw.ip6addr ?? null,
 		delegate: '0', metric: gw.metric, auto: current ? (current.auto ?? null) : '0', disabled
@@ -205,8 +214,4 @@ export function stage(c, cfg, role, mode) {
 	replaceSection(c, sections[2], { ...cfg.dhcp, interface: 'lan_share' });
 	if (cfg.zone)
 		membership(c, cfg.zone);
-
-	if (mode == 'switch')
-		for (let name in cfg.networks)
-			put(c, 'network', name, 'disabled', disabled);
 }

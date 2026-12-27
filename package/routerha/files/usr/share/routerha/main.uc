@@ -13,7 +13,7 @@ const bus = ubus.connect(), net = ubus.connect(null, 1);
 if (!bus || !net)
 	die('ubus unavailable');
 
-let active, role, vote, udp, jobs, draining, quitting = false;
+let active, role, vote, udp, jobs, draining, retiring, quitting = false;
 let report, transitionErrors = [], repairErrors = [], socketError, lastAlert;
 let nextCheck = 0, nextPromotion = 0, retry = 15000, reload = false;
 let boundIndex, sent = [], duplicateUntil = 0;
@@ -37,20 +37,18 @@ function status() {
 	let state = active ? 'running' : report.cfg.enabled === false ? 'disabled' : 'blocked';
 	let cfg = active || report.cfg;
 	let data = {
-		state, mode: cfg.mode, alerts: state == 'disabled' ? [] : alerts(),
-		resources: [], execution: jobs?.status()
+		state, modules: cfg.modules, alerts: state == 'disabled' ? [] : alerts(),
+		resources: report.resources || [], execution: jobs?.status()
 	};
-	if (cfg.mode === 'normal') {
-		data.gateway = { ipaddr: cfg.gateway?.ipaddr, up: report.up };
-		data.resources = report.resources || [];
-	}
+	if (cfg.gateway)
+		data.gateway = { ipaddr: cfg.gateway.ipaddr, up: report.up };
 	return vote ? { ...data, ...vote.status(at) } : data;
 }
 
 function probe(includeProtection) {
 	try {
 		report = config.read(net, includeProtection);
-		if (report.cfg.mode === 'normal' && !length(report.errors))
+		if (!length(report.errors) && (report.cfg.gateway || length(report.cfg.networks)))
 			report.errors = inspect(report.cfg);
 	}
 	catch (err) {
@@ -90,14 +88,21 @@ function send() {
 }
 
 function sameNode(cfg) {
-	return active.mode === cfg.mode && active.interface == cfg.interface && active.device == cfg.device &&
+	return active.interface == cfg.interface && active.device == cfg.device &&
 		active.ip == cfg.ip && active.cluster_id == cfg.cluster_id;
+}
+
+function sameActions(cfg) {
+	for (let key in ['modules','networks','services'])
+		if (sprintf('%J', cfg[key]) != sprintf('%J', active[key]))
+			return false;
+	return true;
 }
 
 function permit() {
 	if (now() < nextPromotion || socketError || !udp)
 		return false;
-	if (!probe() || !sameNode(report.cfg) || !report.cfg.enabled) {
+	if (!probe() || !sameNode(report.cfg) || !sameActions(report.cfg) || !report.cfg.enabled) {
 		nextPromotion = now() + 3000;
 		return false;
 	}
@@ -110,7 +115,7 @@ function decide() {
 		role = target;
 		send();
 		warn('选举角色 ' + role + '\n');
-		jobs.request(role);
+		jobs?.request(role);
 	}
 }
 
@@ -145,45 +150,55 @@ function drain() {
 	draining = true;
 	udp?.close();
 	udp = null;
-	jobs.stop();
+	jobs?.stop();
+}
+
+// Disabling the gateway also retires its standby route and owned UCI
+// sections. Only run after the old queue drained, never alongside a switch.
+function retireGateway() {
+	retiring = true;
+	run({}, 'BACKUP', 'cleanup', errors => {
+		retiring = false;
+		repairErrors = errors;
+		nextCheck = length(errors) ? now() + retry : 0;
+		record();
+	});
 }
 
 function inspectNow(allowReload, includeProtection) {
 	nextCheck = now() + retry;
 	let valid = probe(includeProtection), cfg = report.cfg;
-	if (draining)
+	if (draining || retiring || quitting)
 		return;
-	// Finish the old queue under its original authority. A simulated MASTER
-	// cannot become a real one without a fresh startup and full preflight.
-	if (active && allowReload && ((cfg.enabled === false && cfg.interface) ||
-	    (active.mode !== cfg.mode && (cfg.mode === 'normal' || cfg.mode === 'election')))) {
+	if (active && allowReload && cfg.enabled === false && cfg.interface) {
 		drain();
+		return;
+	}
+	if (!active && report.gatewayOff && fs.lstat('/etc/routerha/network-owner')) {
+		retireGateway();
 		return;
 	}
 	if (!valid || !cfg.enabled)
 		return;
 	if (active) {
-		if (!sameNode(cfg) || (allowReload && cfg.mode === 'normal' && (
-		    sprintf('%J', cfg.networks) != sprintf('%J', active.networks) ||
-		    sprintf('%J', cfg.services) != sprintf('%J', active.services)))) {
+		if (!sameNode(cfg) || !sameActions(cfg)) {
 			if (allowReload)
 				drain();
 			else {
-				push(report.errors, '运行模式、基础接口、地址或集群已变化，请核对后重新加载 RouterHA');
+				push(report.errors, '集群或受控业务已变化，请核对后重新加载 RouterHA');
 				record();
 			}
 			return;
 		}
-		// Existing services and interfaces change authority only on explicit reload.
 		active.hostname = cfg.hostname;
-		if (cfg.mode === 'normal')
+		if (cfg.gateway)
 			for (let k in ['zone','subnet','prefix','gateway','dhcp'])
 				active[k] = cfg[k];
 		if (allowReload)
 			for (let k in ['priority','preempt','preempt_delay'])
 				active[k] = cfg[k];
 		connect(active);
-		if (cfg.mode === 'normal')
+		if (cfg.gateway)
 			jobs.maintain(role);
 		return;
 	}
@@ -192,15 +207,16 @@ function inspectNow(allowReload, includeProtection) {
 	active = cfg;
 	vote = election.create(active, now());
 	role = 'BACKUP';
-	jobs = queue(cfg.mode === 'normal' ? dispatch : null, now);
-	warn((cfg.mode === 'election' ? '仅选举模式，模拟执行。' : '') + '启动进入 BACKUP\n');
+	if (cfg.gateway || length(cfg.networks) || length(cfg.services) || cfg.modules.scripts)
+		jobs = queue(dispatch, now);
+	warn('启动进入 BACKUP\n');
 	send();
-	jobs.request(role);
+	jobs?.request(role);
 }
 
 function tick() {
 	jobs?.advance();
-	if (draining && jobs.drained()) {
+	if (draining && (!jobs || jobs.drained())) {
 		active = jobs = role = vote = null;
 		transitionErrors = repairErrors = [];
 		socketError = null;
@@ -209,7 +225,7 @@ function tick() {
 		draining = false;
 		nextCheck = nextPromotion = 0;
 	}
-	if (quitting && !active) {
+	if (quitting && !active && !retiring) {
 		uloop.end();
 		return;
 	}
@@ -239,7 +255,7 @@ const object = bus.publish('routerha', {
 	status: { args: rpcArgs, call: req => { req.reply(status()); } },
 	check: { args: rpcArgs, call: req => {
 		inspectNow(false, true);
-		req.reply({ mode:report.cfg.mode, protection:report.protection, errors:report.errors, warnings:report.warnings });
+		req.reply({ modules:report.cfg.modules, protection:report.protection, errors:report.errors, warnings:report.warnings });
 	} }
 });
 if (!object)

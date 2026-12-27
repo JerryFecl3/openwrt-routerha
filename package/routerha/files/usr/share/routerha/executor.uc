@@ -1,8 +1,6 @@
 // One running operation, a cooldown and a single replaceable role request.
 // The caller drives advance() from the monotonic election timer.
 export function queue(start, now) {
-	// Election-only queues have no handle to the real runner.
-	const simulated = start === null;
 	let current, pending, repair, until, running = false, stopping = false;
 	let result, applied;
 
@@ -22,17 +20,13 @@ export function queue(start, now) {
 		function complete(errors) {
 			running = false;
 			if (mode == 'switch') {
-				result = role + (simulated ? ' SIMULATED' :
-					length(errors) ? ' — ' + join(' / ', errors) : ' OK');
+				result = role + (length(errors) ? ' — ' + join(' / ', errors) : ' OK');
 				applied = role;
 				until = now() + 3000;
 			}
 			advance();
 		}
-		if (simulated)
-			complete([]);
-		else
-			start(role, mode, complete);
+		start(role, mode, complete);
 	}
 
 	function request(role) {
@@ -51,7 +45,7 @@ export function queue(start, now) {
 	}
 
 	function maintain(role) {
-		if (!simulated && !stopping && !pending && (current || applied) == role) {
+		if (!stopping && !pending && (current || applied) == role) {
 			repair = role;
 			advance();
 		}
@@ -70,10 +64,16 @@ export function plan(cfg, role, mode) {
 	const network = { name: 'network', seconds: 30, args: [
 		'/usr/bin/ucode', '/usr/share/routerha/worker.uc', mode, role
 	] };
-	if (mode != 'switch')
+	if (mode == 'cleanup')
 		return [network];
+	if (mode != 'switch')
+		return cfg.gateway ? [network] : [];
 
-	let steps = [{ name: 'custom.sh', seconds: 15, args: ['/bin/sh', '/etc/routerha/custom.sh', role] }];
+	let steps = [];
+	if (cfg.modules.scripts) {
+		let file = role == 'MASTER' ? 'master.sh' : 'backup.sh';
+		push(steps, { name: file, hook: true, seconds: 15, args: ['/bin/sh', '/etc/routerha/' + file, role] });
+	}
 	for (let svc in cfg.services) {
 		let action = role == 'MASTER' ? svc.master : svc.backup;
 		if (action == 'none')
@@ -81,6 +81,8 @@ export function plan(cfg, role, mode) {
 		for (let verb in split(action, '_'))
 			push(steps, { name: svc.name + ' ' + verb, seconds: 10, args: ['/etc/init.d/' + svc.name, verb] });
 	}
+	if (!cfg.gateway && !length(cfg.networks))
+		return steps;
 	if (role == 'MASTER')
 		unshift(steps, network);
 	else

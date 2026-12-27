@@ -14,10 +14,10 @@ function atomic(path, contents) {
 		die('无法保存 RouterHA 网络归属记录 ' + path);
 }
 
-function readConfig(pending) {
+function readConfig(pending, gateway) {
 	// A role transition must not commit unrelated edits staged by a CLI user.
 	let c = cursor('/etc/config', DELTAS, '');
-	for (let name in PACKAGES) {
+	for (let name in (gateway ? PACKAGES : ['network'])) {
 		if (!c.load(name))
 			die('无法读取 /etc/config/' + name);
 		if (length(c.changes(name)?.[name] ?? []))
@@ -43,8 +43,9 @@ function check(c, owned) {
 
 export function inspect(cfg) {
 	try {
-		let errors = [], c = readConfig(errors);
-		push(errors, ...check(c, ownsNetwork()));
+		let errors = [], c = readConfig(errors, cfg.gateway);
+		if (cfg.gateway)
+			push(errors, ...check(c, ownsNetwork()));
 		applicable(c, cfg, errors);
 		return errors;
 	}
@@ -90,7 +91,7 @@ function deactivate(bus, name) {
 
 function attempt(errors, fn) {
 	try {
-		fn();
+		return fn();
 	}
 	catch (err) {
 		push(errors, err.message);
@@ -151,14 +152,14 @@ function enableShared(bus, cfg, force) {
 			}
 			if (!active.ipv6)
 				die('共享 ULA 地址尚未就绪');
-			return;
+			return !!(started || force);
 		}
 		sleep(50);
 	}
 	die('共享 IPv4 网关未就绪');
 }
 
-function reloadService(bus, name) {
+function reloadService(bus, name, serving) {
 	// Keep manually stopped services stopped.
 	if (!fs.access('/etc/init.d/' + name, 'x'))
 		return;
@@ -172,19 +173,30 @@ function reloadService(bus, name) {
 	else if (!fs.stat('/var/run/fw4.state')) {
 		return;
 	}
+	// A successful init script can return while procd is still restarting
+	// dnsmasq. Wait only for an instance that already advertised ubus.
+	let watch = serving && name == 'dnsmasq' && length(bus.list('dnsmasq'));
 	if (system([ '/etc/init.d/' + name, 'reload' ], 5000) !== 0)
 		die(name + ' 重载失败');
+	if (watch) {
+		sleep(200);
+		if (system([ 'ubus', '-t', '7', 'wait_for', 'dnsmasq' ], 8000) !== 0)
+			die('等待 dnsmasq 重载超时');
+	}
 }
 
 function reconcile(cfg, role, mode, errors) {
 	let cleanup = mode == 'cleanup', master = !cleanup && role == 'MASTER';
-	let owned = ownsNetwork();
+	let gateway = cleanup || !!cfg.gateway;
+	if (!gateway && (mode != 'switch' || !length(cfg.networks)))
+		return;
+	let owned = gateway && ownsNetwork();
 	if (cleanup && !owned)
 		return;
 
 	if (!fs.stat(DELTAS) && !fs.mkdir(DELTAS, 0700))
 		die('无法创建 UCI 工作目录');
-	let pending = [], c = readConfig(pending);
+	let pending = [], c = readConfig(pending, gateway);
 	if (length(pending)) {
 		// Never merge another process's UCI deltas. On a demotion, still
 		// surrender an independently verified live gateway to the new MASTER.
@@ -209,7 +221,7 @@ function reconcile(cfg, role, mode, errors) {
 	if (!bus)
 		die('无法连接 ubus');
 	if (!cleanup) {
-		let blockers = check(c, owned);
+		let blockers = gateway ? check(c, owned) : [];
 		// A removed WAN or a missing zone must not trap the old MASTER
 		// on the shared IP. Skip only those targets during a demotion.
 		let live = {};
@@ -220,9 +232,26 @@ function reconcile(cfg, role, mode, errors) {
 			for (let entry in dump.interface)
 				live[entry.interface] = entry;
 		}
-		cfg = applicable(c, cfg, !master && owned ? errors : blockers, live);
+		cfg = applicable(c, cfg, !master && (owned || !gateway) ? errors : blockers, live);
 		if (length(blockers))
 			die(join(' / ', blockers));
+	}
+
+	// Interface control alone owns no gateway resources or routing journal.
+	if (!gateway) {
+		stage(c, cfg, role, mode);
+		if (!master)
+			for (let name in cfg.networks)
+				attempt(errors, () => deactivate(bus, name));
+		if (c.changes()?.network) {
+			if (!c.commit('network'))
+				die('无法提交 network');
+			call(bus, 'network', 'reload');
+		}
+		if (master)
+			for (let name in cfg.networks)
+				attempt(errors, () => activate(bus, name));
+		return;
 	}
 
 	let previous = c.get_all('network', 'ha_lan');
@@ -233,7 +262,6 @@ function reconcile(cfg, role, mode, errors) {
 	let rebuild = verifyLink(cleanup ? null : cfg, previous);
 	let state = fs.stat(JOURNAL) ? json(fs.readfile(JOURNAL)) : {};
 	function save() { atomic(JOURNAL, sprintf('%J', state)); }
-
 
 	// Prepare the entire transaction before any interface change.
 	stage(c, cfg, role, mode);
@@ -259,6 +287,9 @@ function reconcile(cfg, role, mode, errors) {
 	if (length(keys(changed))) {
 		for (let name in changed)
 			state[name] = true;
+		// A new disabled interface has no device for dnsmasq to bind yet.
+		if (!owned && !master)
+			delete state.dhcp;
 		save();
 		for (let name in PACKAGES)
 			if (changed[name] && !c.commit(name))
@@ -271,9 +302,17 @@ function reconcile(cfg, role, mode, errors) {
 		save();
 	}
 
+	let ready = true;
 	if (master) {
 		attempt(errors, () => forwarding(cfg, state, save));
-		attempt(errors, () => enableShared(bus, cfg, mode == 'switch' || refresh));
+		// dnsmasq builds its address pools from live netifd devices. On
+		// promotion the UCI DHCP section may be unchanged since BACKUP.
+		let activated = attempt(errors, () => enableShared(bus, cfg, mode == 'switch' || refresh));
+		ready = activated != null;
+		if ((activated || !ready) && cfg.dhcp.ignore != '1') {
+			state.dhcp = true;
+			save();
+		}
 		if (mode == 'switch')
 			for (let name in cfg.networks)
 				attempt(errors, () => activate(bus, name));
@@ -283,11 +322,11 @@ function reconcile(cfg, role, mode, errors) {
 	}
 
 	for (let name in [ 'firewall', 'dhcp' ]) {
-		if (!state[name])
+		if (!state[name] || (name == 'dhcp' && !ready))
 			continue;
 		let count = length(errors);
 		for (let svc in (name == 'dhcp' ? [ 'dnsmasq', 'odhcpd' ] : [ 'firewall' ]))
-			attempt(errors, () => reloadService(bus, svc));
+			attempt(errors, () => reloadService(bus, svc, master && cfg.dhcp.dhcpv4 == 'server'));
 		if (length(errors) == count) {
 			delete state[name];
 			save();

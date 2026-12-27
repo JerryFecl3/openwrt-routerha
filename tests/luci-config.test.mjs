@@ -19,7 +19,7 @@ test('native DHCP option/list fragments round trip without internal metadata', (
 		assert.throws(() => dhcp.parse(line, 'IPv4'), /Invalid or reserved/);
 });
 
-test('configuration allows writing only RouterHA UCI and its fixed script path', () => {
+test('configuration allows writing only RouterHA UCI and two fixed script paths', () => {
 	const menu = JSON.parse(read('root/usr/share/luci/menu.d/luci-app-routerha.json'));
 	const acls = JSON.parse(read('root/usr/share/rpcd/acl.d/luci-app-routerha.json'));
 	const entry = menu['admin/services/routerha'];
@@ -27,7 +27,7 @@ test('configuration allows writing only RouterHA UCI and its fixed script path',
 	const acl = acls[entry.depends.acl[0]];
 	assert.equal(acl.read.file, undefined);
 	assert.deepEqual(acl.write, {
-		uci: ['routerha'], file: { '/etc/routerha/custom.sh': ['read', 'write'] },
+		uci: ['routerha'], file: { '/etc/routerha/master.sh': ['read', 'write'], '/etc/routerha/backup.sh': ['read', 'write'] },
 		ubus: { file: ['read', 'write'], routerha: ['check'] }
 	});
 });
@@ -36,12 +36,12 @@ test('configuration allows writing only RouterHA UCI and its fixed script path',
 // No network calls, host service access, script execution or filesystem writes.
 async function setup(admin = true, offline = false) {
 	const config = {
-		main: { interface: 'lan', enabled: '1', cluster_id: 'aabbccddeeff0011' },
+		main: { interface: 'lan', enabled: '1', gateway: '1', interfaces: '1', services: '1', scripts: '1', cluster_id: 'aabbccddeeff0011' },
 		gateway: { ipaddr: '192.0.2.1/24', macaddr: '02:00:00:00:01:01', ipv6: '0', ip6addr: 'fd42::1/64' },
 		ipv4: { enabled: '1', start: '20' }, ipv6: { ra: 'server' },
 		managed: { network: ['wan'] }, s1: { name: 'uhttpd' }, s2: { name: 'ddns' }
 	};
-	const fields = {}, calls = [], writes = [], parsed = [];
+	const fields = {}, tabs = {}, calls = [], writes = [], parsed = [];
 	const uci = {
 		load() {},
 		sections: () => ['lo', 'loopback', 'lan', 'lan_share', 'wan', 'backup', 'guest'].map(n => ({ '.name': n })),
@@ -61,8 +61,9 @@ async function setup(admin = true, offline = false) {
 		}
 		section(type, sid) {
 			return {
-				tab() {},
+				tab(key) { tabs[key] = []; },
 				taboption(tab, kind, key, ...args) {
+					tabs[tab].push(key);
 					const field = this.option(kind, key);
 					if (kind === 'SectionValue') {
 						field.subsection = map.section(...args);
@@ -90,7 +91,7 @@ async function setup(admin = true, offline = false) {
 		rpc: { declare: ({ object, method }) => async () => {
 			calls.push(object + '.' + method);
 			if (offline && method === 'check') throw new Error('offline');
-			return method === 'check' ? { mode: 'normal', protection: { lan: { lan: 'management', backup: 'dependency' }, wan: { wan: 'management' } }, warnings: ['<check>'] } : { routerha: {}, ddns: {}, uhttpd: {}, network: {} };
+			return method === 'check' ? { protection: { lan: { lan: 'management', backup: 'dependency' }, wan: { wan: 'management' } }, warnings: ['<check>'] } : { routerha: {}, ddns: {}, uhttpd: {}, network: {} };
 		} },
 		ui: { Textarea: class {
 			render() { return this; }
@@ -101,28 +102,34 @@ async function setup(admin = true, offline = false) {
 	const view = module('view/routerha/config', env);
 	const output = await view.render(await view.load());
 	let widget;
-	async function openHook() {
-		const field = fields['managed._script'];
-		widget = field.renderWidget('managed', 0, await field.load());
+	async function openHook(role = 'MASTER') {
+		const field = fields['main._' + role];
+		widget = field.renderWidget('main', 0, await field.load());
 		return widget;
 	}
-	return { config, fields, calls, writes, parsed, map, output, openHook, saveHook: () => widget.children[2].attrs.click() };
+	return { config, fields, tabs, calls, writes, parsed, map, output, openHook, saveHook: () => widget.children[2].attrs.click() };
 }
 
-test('election mode hides all business tabs, skips their native parsing and preserves existing values', async () => {
-	const { config, fields, writes, parsed, map, output } = await setup();
-	const mode = fields['main.mode'];
-	assert.deepEqual(mode.values, ['normal', 'election']);
-	assert.equal(mode.formvalue('main'), 'normal');
-	const tabs = ['gateway', 'dhcp', 'managed', 'services'];
-	for (const tab of tabs)
-		assert.deepEqual(fields['main._' + tab].dependency, ['mode', 'normal']);
+test('five permanent tabs start with independent opt-in switches and hide only their contents', async () => {
+	const { config, fields, tabs, writes, parsed, map } = await setup();
+	assert.deepEqual(Object.keys(tabs), ['cluster', 'gateway', 'interfaces', 'services', 'scripts']);
+	assert.deepEqual(tabs.gateway, ['gateway', '_gateway', '_dhcp']);
+	assert.deepEqual(tabs.interfaces, ['interfaces', '_managed']);
+	assert.deepEqual(tabs.services, ['services', '_services']);
+	assert.deepEqual(tabs.scripts, ['scripts', '_MASTER', '_BACKUP']);
+	assert.equal(fields['main.mode'], undefined);
+	for (const [key, controls] of Object.entries(tabs)) {
+		const flag = fields['main.' + controls[0]];
+		assert.equal(flag.default, '0');
+		assert.equal(flag.dependency, undefined);
+		if (key !== 'cluster')
+			for (const id of controls.slice(1))
+				assert.deepEqual(fields['main.' + id].dependency, [key, '1']);
+	}
 	await map.parse();
-	assert.deepEqual(parsed.splice(0), ['main', ...tabs]);
-
-	mode.input = 'election';
-	mode.onchange(null, 'main', mode.input);
-	assert.equal(output.children[1].hidden, true);
+	assert.deepEqual(parsed.splice(0), ['main', 'gateway', 'gateway', 'interfaces', 'services']);
+	for (const key of ['gateway', 'interfaces', 'services', 'scripts'])
+		config.main[key] = '0';
 	config.gateway = { ipv6: '1', metric: 'invalid' };
 	config.s1.name = 'network';
 	config.managed.network = ['lan', 'missing'];
@@ -132,26 +139,27 @@ test('election mode hides all business tabs, skips their native parsing and pres
 	assert.deepEqual(parsed, ['main']);
 	assert.deepEqual(writes, []);
 	assert.deepEqual(config, before);
-
-	mode.input = 'normal';
-	mode.onchange(null, 'main', mode.input);
-	assert.equal(output.children[1].hidden, false);
+	config.main.gateway = '1';
 	await assert.rejects(map.parse(), /shared IPv4/);
+	config.main.gateway = '0';
+	config.main.services = '1';
+	await assert.rejects(map.parse(), /protected service/);
+	config.main.services = '0';
+	config.main.interfaces = '1';
+	await assert.rejects(map.parse(), /Deselect/);
 });
 
-test('election mode requires cluster and management link but no business sections or script', async () => {
-	const { config, fields, calls, writes, parsed, map, openHook, saveHook } = await setup();
+test('cluster requires only an ID and management link, disabled scripts cannot write', async () => {
+	const { config, fields, writes, parsed, map, openHook, saveHook } = await setup();
 	await openHook();
-	config.main.mode = 'election';
+	for (const key of ['gateway', 'interfaces', 'services', 'scripts'])
+		config.main[key] = '0';
 	for (const sid of ['gateway', 'ipv4', 'ipv6', 'managed'])
 		delete config[sid];
-	assert.equal(fields['ipv4._ipv6'].load(), '');
+	assert.equal(fields['gateway._ipv6'].load(), '');
 	await map.parse();
 	assert.deepEqual(parsed, ['main']);
-	await saveHook(); // An already-open editor may not write after a mode change.
-	calls.length = 0;
 	await saveHook();
-	assert.deepEqual(calls, []);
 	assert.deepEqual(writes, []);
 	config.main.interface = 'missing';
 	await assert.rejects(map.parse(), /heartbeat interface/);
@@ -182,14 +190,13 @@ test('DHCP edits are validated together and only the intended section changes', 
 	assert.deepEqual(writes, []);
 	config.gateway.ipv6 = '1';
 	fields['ipv4._ipv4'].input = 'option limit 30\nlist dns 192.0.2.1';
-	fields['ipv4._ipv6'].input = 'list dns fd42::1';
+	fields['gateway._ipv6'].input = 'list dns fd42::1';
 	await assert.rejects(map.parse(), /both DHCP/);
 	assert.deepEqual(writes, []);
 	config.ipv4.enabled = '0';
 	await map.parse();
 	assert.deepEqual(writes, [
-		['routerha', 'ipv4', 'start'], ['routerha', 'ipv4', 'limit', '30'],
-		['routerha', 'ipv4', 'dns', ['192.0.2.1']], ['routerha', 'ipv6', 'ra'],
+		['routerha', 'ipv6', 'ra'],
 		['routerha', 'ipv6', 'dns', ['fd42::1']]
 	]);
 });
@@ -208,16 +215,20 @@ test('invalid management and service selections are rejected before writing anyt
 	assert.deepEqual(writes, []);
 });
 
-test('the root hook editor saves explicitly, separate from UCI parsing', async () => {
-	const { map, fields, calls, writes, openHook, saveHook } = await setup();
+test('the two role scripts save independently and never via UCI', async () => {
+	const { map, writes, openHook } = await setup();
 	await map.parse();
-	assert.equal(calls.length, 2);
-	assert.equal((await openHook()).children[0].children[0], '/etc/routerha/custom.sh');
+	const master = await openHook('MASTER'), backup = await openHook('BACKUP');
+	assert.equal(master.children[0].children[0], '/etc/routerha/master.sh');
+	assert.equal(backup.children[0].children[0], '/etc/routerha/backup.sh');
 	await assert.rejects(map.parse(), /Save the script/);
-	assert.equal(calls.at(-1), '/etc/routerha/custom.sh');
 	assert.deepEqual(writes, []);
-	await saveHook();
-	assert.deepEqual(writes, [['/etc/routerha/custom.sh', 'echo "$1"\n', 0o700]]);
+	await backup.children[2].attrs.click();
+	await assert.rejects(map.parse(), /Save the script/);
+	await master.children[2].attrs.click();
+	await map.parse();
+	assert.deepEqual(writes, ['/etc/routerha/backup.sh', '/etc/routerha/master.sh']
+		.map(path => [path, 'echo "$1"\n', 0o700]));
 });
 
 test('inline checklist protects dependencies and exposes a way to resolve a newly protected selection', async () => {

@@ -54,6 +54,8 @@ let cfg = {
 	gateway: { ipaddr: '192.0.2.1/24', macaddr: '02:00:00:01:02:03', metric: '10' },
 	dhcp: { dhcpv4: 'disabled', ra: 'disabled', dhcpv6: 'disabled', ignore: '1' }
 };
+if (ARGV[2] == 'interfaces')
+	delete cfg.gateway;
 let errors = inspect(cfg);
 if (ARGV[2] == 'staged') {
 	assert(length(errors));
@@ -93,6 +95,20 @@ chroot "$r" /sbin/netifd -S -h /bin/true &
 netifd_pid=$!
 sleep .6
 ip -4 rule add pref 29025 from 203.0.113.1/32 table 29025
+
+# An interface-only deployment has no gateway requirements or ownership.
+mv "$r/etc/config/dhcp" "$r/tmp/dhcp"
+mv "$r/etc/config/firewall" "$r/tmp/firewall"
+check BACKUP switch interfaces
+test "$(ow uci get network.wan.disabled)" = 1
+check MASTER switch interfaces
+wan
+check BACKUP switch interfaces
+if wan || backup || ip -4 rule show | grep >/dev/null 'lookup 29026'; then exit 1; fi
+test ! -e "$r/etc/routerha/network-owner" && test ! -e "$r/tmp/run/routerha/network.json"
+if ow uci -q get network.lan_share; then exit 1; fi
+mv "$r/tmp/dhcp" "$r/etc/config/dhcp"
+mv "$r/tmp/firewall" "$r/etc/config/firewall"
 
 check BACKUP switch
 backup

@@ -111,30 +111,31 @@ test('details show observed resources and all alerts, overview stays compact', a
 		assert.ok(detail.includes(item));
 });
 
-test('only the full status page identifies simulation', async () => {
+test('the status page shows active modules and only available resources and actions', async () => {
 	const ctx = setup();
-	ctx.data = { ...snapshot, mode: 'election', resources: [], execution: {
-		current: 'BACKUP', pending: 'MASTER', protection_remaining_ms: 1700, last_result: 'BACKUP SIMULATED'
+	ctx.data = { ...snapshot, modules: { services: true, scripts: true }, resources: [], execution: {
+		current: 'BACKUP', pending: 'MASTER', protection_remaining_ms: 1700, last_result: 'MASTER OK'
 	} };
+	delete ctx.data.gateway;
 	const page = ctx.page.render(await ctx.page.load());
 	const brief = await ctx.summary();
 	const detail = JSON.stringify(page);
-	assert.doesNotMatch(brief, /Election only|Simulated|Elected master|Shared gateway|Local resources|href/);
+	assert.doesNotMatch(brief, /Enabled modules|Shared gateway|Local resources|href/);
 	assert.match(brief, /Hostname/);
-	assert.match(detail, /Election only · Simulated actions/);
-	assert.match(detail, /Elected master/);
-	assert.doesNotMatch(detail, /Shared gateway|Local resources/);
-	for (const item of ['Simulated transitions', '1.7 s', 'BACKUP SIMULATED', peer.hostname])
+	assert.doesNotMatch(detail, /Simulated|Election only|Shared gateway|Local resources/);
+	for (const item of ['Service control', 'Advanced scripts', 'Local transitions', '1.7 s', 'MASTER OK', peer.hostname])
 		assert.ok(detail.includes(item));
-
 	ctx.data.gateway = { ipaddr: '192.0.2.1/24', up: true };
 	ctx.data.resources = [{ name: 'lan_share', state: 'up' }];
 	await ctx.polls[0]();
-	assert.doesNotMatch(JSON.stringify(page), /lan_share|192\.0\.2\.1\//);
-	ctx.data.mode = 'normal';
-	await ctx.polls[0]();
 	assert.match(JSON.stringify(page), /Shared gateway on this node/);
-	assert.doesNotMatch(JSON.stringify(page), /Election only/);
+	delete ctx.data.gateway;
+	ctx.data.execution = null;
+	ctx.data.modules = {};
+	ctx.data.resources = [];
+	await ctx.polls[0]();
+	assert.doesNotMatch(JSON.stringify(page), /Local transitions|Shared gateway|Advanced scripts/);
+	assert.match(JSON.stringify(page), /Current master/);
 });
 
 test('overview reuses its panel, skips collapsed polls and updates all members every five seconds', async () => {

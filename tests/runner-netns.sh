@@ -15,7 +15,7 @@ let f = fs.open('/tmp/order','a');
 f.write('network ' + ARGV[1] + '\n');
 f.close();
 UC
-cat > "$r/etc/routerha/custom.sh" <<'SH'
+cat > "$r/etc/routerha/master.sh" <<'SH'
 echo "hook $1" >> /tmp/order
 if [ "$1" = MASTER ]; then
     trap '' TERM
@@ -24,6 +24,7 @@ if [ "$1" = MASTER ]; then
     wait
 fi
 SH
+echo 'echo "backup $1" >> /tmp/order' > "$r/etc/routerha/backup.sh"
 cat > "$r/etc/init.d/sample" <<'SH'
 #!/bin/sh
 echo "service $1" >> /tmp/order
@@ -36,7 +37,7 @@ import * as uloop from 'uloop';
 import { queue } from '/usr/share/routerha/executor.uc';
 import { now, run } from '/usr/share/routerha/runner.uc';
 uloop.init();
-const cfg = { services: [{name:'sample',master:'start',backup:'disable_stop'}] };
+const cfg = { modules:{scripts:true}, gateway:{}, services: [{name:'sample',master:'start',backup:'disable_stop'}] };
 let ticks = 0, start = now(), end, count = 0;
 const q = queue((role, mode, done) => {
 	if (role == 'BACKUP')
@@ -45,7 +46,7 @@ const q = queue((role, mode, done) => {
 		if (role == 'MASTER') {
 			end = now();
 			assert(end - start >= 15000 && ticks > 40);
-			assert(length(errors) == 2 && index(errors[0],'custom.sh') >= 0 && index(errors[1],'sample start') >= 0);
+			assert(length(errors) == 2 && index(errors[0],'master.sh') >= 0 && index(errors[1],'sample start') >= 0);
 			let pid = trim(fs.readfile('/tmp/sleeper'));
 			let stat = fs.readfile('/proc/' + pid + '/stat');
 			assert(!stat || index(stat, ') Z ') >= 0, 'hook descendant still alive');
@@ -67,7 +68,7 @@ let t = uloop.interval(200, () => {
 });
 uloop.run();
 assert(count == 2);
-assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nservice start\nhook BACKUP\nservice disable\nservice stop\nnetwork BACKUP\n');
+assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nservice start\nbackup BACKUP\nservice disable\nservice stop\nnetwork BACKUP\n');
 print('ok: timer responsiveness, hung hook group, partial failure, STOP, cooldown and order\n');
 UC
 unshare -Urnmpf bash -euc '

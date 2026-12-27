@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import { apply } from './network.uc';
 
-if (ARGV[0] == 'cleanup') {
+if (ARGV[0] == 'cleanup' && !ARGV[2]) {
 	let errors = apply({}, 'BACKUP', 'cleanup');
 	for (let e in errors)
 		warn(e + '\n');

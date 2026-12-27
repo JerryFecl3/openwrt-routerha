@@ -24,7 +24,7 @@ define Package/routerha/install
 	$(CP) ./files/. $(1)/
 	chmod 0755 $(1)/etc/init.d/routerha
 	chmod 0700 $(1)/etc/routerha
-	chmod 0600 $(1)/etc/config/routerha $(1)/etc/routerha/custom.sh
+	chmod 0600 $(1)/etc/config/routerha $(1)/etc/routerha/master.sh $(1)/etc/routerha/backup.sh
 	chmod 0644 $(1)/usr/share/routerha/*.uc
 endef
 

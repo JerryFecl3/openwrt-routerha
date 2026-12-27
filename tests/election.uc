@@ -24,19 +24,17 @@ function hear(me, at, id, priority, role, preempt) {
 	return me.tick(at, true);
 }
 
-// Even an identical cluster ID cannot mix normal (including v0.1) and simulated voters.
-let fixture = { mode:'election', cluster_id:cluster, ip:ip(1), priority:200, preempt:false, hostname:'lab' };
-let production = { ...fixture, mode:'normal', ip:ip(2), priority:10 };
-let lab = create(fixture, 0), real = create(production, 0), sibling = create({ ...fixture, ip:ip(3) }, 0);
+// Local modules have no effect on eligibility, message type or ranking.
+let fixture = { modules:{ gateway:false }, cluster_id:cluster, ip:ip(1), priority:200, preempt:false, hostname:'lab' };
+let production = { ...fixture, modules:{ gateway:true }, ip:ip(2), priority:10 };
+let lab = create(fixture, 0), real = create(production, 0);
 assert(lab.tick(3000, true) == 'MASTER');
-let simulated = lab.heartbeat(), normal = real.heartbeat();
-assert(json(simulated).type === 'election-heartbeat' && json(normal).type === 'heartbeat');
-assert(matchesCluster(simulated, fixture) && !matchesCluster(simulated, production));
-assert(!matchesCluster(normal, fixture) && matchesCluster(normal, production));
-assert(!real.receive(ip(1), PORT, simulated, 3001) && real.tick(3001,true) == 'MASTER');
-assert(!lab.receive(ip(2), PORT, real.heartbeat(), 3002));
-assert(!length(real.status(3002).peers) && !length(lab.status(3002).peers));
-assert(sibling.receive(ip(1), PORT, simulated, 3002) && sibling.tick(3002,true) == 'BACKUP');
+assert(json(lab.heartbeat()).type === 'heartbeat');
+assert(matchesCluster(lab.heartbeat(), production) && matchesCluster(real.heartbeat(), fixture));
+assert(real.receive(ip(1), PORT, lab.heartbeat(), 3001) && real.tick(3001,true) == 'BACKUP');
+assert(lab.receive(ip(2), PORT, real.heartbeat(), 3002));
+assert(length(real.status(3002).peers) && length(lab.status(3002).peers));
+assert(real.tick(6001, true) == 'MASTER');
 
 // T13: initial holdoff and a higher-ranked node joining just before expiry.
 let a = node(10, 100);

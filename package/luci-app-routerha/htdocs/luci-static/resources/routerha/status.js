@@ -47,10 +47,6 @@ function summary(data, compact) {
 		return notice(_('RouterHA status unavailable'));
 
 	const items = [];
-	const election = data.mode === 'election';
-	if (election && !compact)
-		items.push(E('p', { 'class': 'alert-message notice' }, [ _('Election only · Simulated actions') ]));
-
 	if (data.state === 'running') {
 		const nodes = [ data.local, ...data.peers ];
 		const masters = nodes.filter(n => n.role === 'MASTER');
@@ -58,13 +54,18 @@ function summary(data, compact) {
 			items.push(members(data));
 		else {
 			const gateway = data.gateway;
+			const labels = { gateway: _('Shared gateway'), interfaces: _('Interface control'),
+				services: _('Service control'), scripts: _('Advanced scripts') };
+			const actions = Object.keys(labels).filter(k => data.modules?.[k]).map(k => labels[k]);
 			const rows = [
 				[ _('Local role'), roleLabel(data.local.role) ],
-				[ election ? _('Elected master') : _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
-				[ _('Visible nodes'), nodes.length ]
+				[ _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
+				[ _('Visible nodes'), nodes.length ],
+				[ _('Preemption delay remaining'), duration(data.preempt_remaining_ms) ],
+				[ _('Enabled modules'), actions.join(' · ') || _('None') ]
 			];
 
-			if (!election)
+			if (gateway)
 				rows.push([ _('Shared gateway on this node'), gateway?.ipaddr ?
 					gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]);
 			items.push(table([], rows));
@@ -130,16 +131,16 @@ return baseclass.extend({
 			blocks.push(section(_('Cluster members'), members(data)));
 
 			const exec = data.execution;
-			blocks.push(section(data.mode === 'election' ? _('Simulated transitions') : _('Local transitions'), table([], [
-				[ _('Preemption delay remaining'), duration(data.preempt_remaining_ms) ],
-				[ _('Action in progress'), exec?.current ],
-				[ _('Pending action'), exec?.pending ],
-				[ _('Protection time remaining'), duration(exec?.protection_remaining_ms) ],
-				[ _('Last result'), exec?.last_result ]
-			])));
+			if (exec)
+				blocks.push(section(_('Local transitions'), table([], [
+					[ _('Action in progress'), exec.current ],
+					[ _('Pending action'), exec.pending ],
+					[ _('Protection time remaining'), duration(exec.protection_remaining_ms) ],
+					[ _('Last result'), exec.last_result ]
+				])));
 		}
 
-		if (data?.mode !== 'election' && Array.isArray(data?.resources) && data.resources.length)
+		if (Array.isArray(data?.resources) && data.resources.length)
 			blocks.push(section(_('Local resources'), table([ _('Resource'), _('Observed state') ],
 				data.resources.map(r => [ r?.name, r?.state ]))));
 

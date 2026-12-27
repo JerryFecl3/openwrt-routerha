@@ -8,7 +8,7 @@
 		}
 	},
 	"luci-app-routerha-config": {
-		"description": "Manage RouterHA and its root hook",
+		"description": "Manage RouterHA and its role scripts",
 		"read": {
 			"uci": [ "routerha", "network" ],
 			"ubus": {
@@ -22,7 +22,8 @@
 				"routerha": [ "check" ]
 			},
 			"file": {
-				"/etc/routerha/custom.sh": [ "read", "write" ]
+				"/etc/routerha/master.sh": [ "read", "write" ],
+				"/etc/routerha/backup.sh": [ "read", "write" ]
 			}
 		}
 	}

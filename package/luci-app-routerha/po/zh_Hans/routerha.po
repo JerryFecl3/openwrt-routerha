@@ -114,9 +114,6 @@ msgstr "实际状态"
 msgid "Diagnostics"
 msgstr "诊断信息"
 
-msgid "Manage RouterHA and its root hook"
-msgstr "管理 RouterHA 及其以 root 身份运行的补充脚本"
-
 msgid "Invalid or reserved DHCP option on line"
 msgstr "无效或保留的 DHCP 配置项，行号"
 
@@ -125,12 +122,6 @@ msgstr "无法读取补充脚本"
 
 msgid "Could not save the script"
 msgstr "无法保存补充脚本"
-
-msgid "Runs as root with MASTER or BACKUP before service actions. Saving this file takes effect at the next transition, independently of UCI changes."
-msgstr "执行服务动作前，系统以 root 身份运行脚本，并传入 MASTER 或 BACKUP。保存脚本会直接写入文件，下次切换时生效，无需应用 UCI 更改。"
-
-msgid "Cancel"
-msgstr "取消"
 
 msgid "Save script"
 msgstr "保存脚本"
@@ -141,44 +132,11 @@ msgstr "暂时无法检查 RouterHA 运行条件"
 msgid "Unavailable"
 msgstr "不可用"
 
-msgid "Cluster"
-msgstr "集群"
-
 msgid "Enable RouterHA"
 msgstr "启用 RouterHA"
 
-msgid "Operating mode"
-msgstr "运行模式"
-
-msgid "Normal"
-msgstr "正常模式"
-
-msgid "Election only"
-msgstr "仅选举模式"
-
-msgid "Election-only nodes exchange real heartbeats and elect a master only among themselves. Local actions are simulated. Switching from a running normal instance first performs its real BACKUP actions."
-msgstr "仅选举模式会收发真实心跳，只与同模式节点选举主机。本机仅模拟切换，保留业务配置，不操作接口、服务或脚本。从正在运行的正常模式切入时，会先按原配置实际执行一次切备。"
-
-msgid "Election only · Simulated actions"
-msgstr "仅选举模式 · 切换动作仅模拟执行"
-
-msgid "Elected master"
-msgstr "当选主节点"
-
-msgid "Simulated action"
-msgstr "正在模拟的动作"
-
-msgid "Simulated transitions"
-msgstr "模拟切换进度"
-
-msgid "Normal mode immediately applies BACKUP actions at startup. Check the selected interfaces and services first."
-msgstr "正常模式启动后会立即执行切备动作。启用前请核对选中的接口和服务。"
-
 msgid "Management and heartbeat interface"
 msgstr "管理与心跳接口"
-
-msgid "Use a unique management IPv4 address on each node. Normal mode also requires DHCP and RA to be disabled on this interface."
-msgstr "每个节点使用独立的管理 IPv4 地址。正常模式还要求在此接口上关闭 DHCP 和 RA 服务。"
 
 msgid "Cluster ID"
 msgstr "集群标识"
@@ -222,9 +180,6 @@ msgstr "启用共享 IPv6 和 RA 配置"
 msgid "Static IPv6 ULA / prefix"
 msgstr "静态 IPv6 ULA 地址及前缀长度"
 
-msgid "DHCP and RA"
-msgstr "DHCP 与 RA"
-
 msgid "Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically."
 msgstr "每行填写一条 UCI option 或 list。关闭功能时保留配置。共享接口归属与服务开关由系统自动管理。"
 
@@ -237,23 +192,11 @@ msgstr "DHCPv4 配置"
 msgid "IPv6, RA and DHCPv6 options"
 msgstr "IPv6、RA 和 DHCPv6 配置"
 
-msgid "These options take effect when IPv6 is enabled on the Shared gateway tab."
-msgstr "在「共享网关」中启用 IPv6 后，此处配置生效。"
-
-msgid "Role switching"
-msgstr "主备切换"
-
 msgid "Managed interfaces"
 msgstr "受控接口"
 
 msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved."
 msgstr "主机启用，备机禁用。保留原有 auto 设置。"
-
-msgid "Supplemental script"
-msgstr "补充脚本"
-
-msgid "Services"
-msgstr "服务"
 
 msgid "Services run in the order shown. Unlisted services are left alone."
 msgstr "按列表顺序执行服务动作。未列出的服务保持原样。"
@@ -291,17 +234,8 @@ msgstr "启用 RouterHA 前请设置集群标识。"
 msgid "Choose an existing management and heartbeat interface."
 msgstr "请选择已有的管理与心跳接口。"
 
-msgid "Set the shared IPv4 address and shared MAC before enabling normal mode."
-msgstr "启用正常模式前请设置共享 IPv4 地址和共享 MAC 地址。"
-
 msgid "A static ULA with prefix is required for shared IPv6."
 msgstr "启用共享 IPv6 时须填写静态 ULA 地址和前缀长度。"
-
-msgid "The management interface cannot be managed by RouterHA."
-msgstr "管理接口不能加入受控接口列表。"
-
-msgid "Choose existing interfaces other than loopback and lan_share."
-msgstr "请选择现有接口，排除 loopback 和 lan_share。"
 
 msgid "Select each service only once."
 msgstr "每个服务只能选择一次。"
@@ -323,3 +257,51 @@ msgstr "脚本已保存"
 
 msgid "Save the script separately before saving the configuration."
 msgstr "请先单独保存补充脚本，再保存配置。"
+
+msgid "Manage RouterHA and its role scripts"
+msgstr "管理 RouterHA 和主备脚本"
+
+msgid "Runs as root before service actions for this role. Saving this file takes effect at the next transition."
+msgstr "脚本由 root 在对应的服务动作之前执行。单独保存后，下次切换生效。"
+
+msgid "Cluster settings"
+msgstr "集群设置"
+
+msgid "Nodes with the same cluster ID elect one master, even when no actions are enabled. Use a separate cluster ID for tests."
+msgstr "使用相同集群标识的节点共同选举主机，未启用任何业务的节点也能当选。测试请使用独立集群标识。"
+
+msgid "Use a unique management IPv4 address on each node. Enabled modules apply their BACKUP actions at startup."
+msgstr "每个节点使用独立的管理 IPv4 地址。启动时，已启用的模块会先执行切备动作。"
+
+msgid "Enable shared gateway"
+msgstr "启用共享网关"
+
+msgid "Disable DHCP and RA on the management interface before enabling the shared gateway."
+msgstr "启用共享网关前，请关闭管理接口的 DHCP 和 RA。"
+
+msgid "DHCPv4"
+msgstr "DHCPv4"
+
+msgid "Interface control"
+msgstr "接口控制"
+
+msgid "Enable interface control"
+msgstr "启用接口控制"
+
+msgid "Service control"
+msgstr "服务控制"
+
+msgid "Enable service control"
+msgstr "启用服务控制"
+
+msgid "Advanced scripts"
+msgstr "高级脚本"
+
+msgid "Enable role scripts"
+msgstr "启用高级脚本"
+
+msgid "Set the shared IPv4 address and shared MAC before enabling the shared gateway."
+msgstr "启用共享网关前，请填写共享 IPv4 地址和共享 MAC。"
+
+msgid "Enabled modules"
+msgstr "已启用的业务模块"

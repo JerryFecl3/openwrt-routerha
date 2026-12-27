@@ -9,16 +9,17 @@
 
 const check = rpc.declare({ object: 'routerha', method: 'check', reject: true });
 const listServices = rpc.declare({ object: 'rc', method: 'list', expect: { '': {} } });
-const hookPath = '/etc/routerha/custom.sh';
 const protectedServices = new Set([ 'routerha', 'network', 'firewall', 'dnsmasq', 'odhcpd', 'rpcd', 'ubus' ]);
 
 function selectable(name) {
 	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) && !protectedServices.has(name);
 }
 
-function scriptEditor(section, electionOnly) {
-	const field = section.option(form.DummyValue, '_script', _('Supplemental script'),
-		_('Runs as root with MASTER or BACKUP before service actions. Saving this file takes effect at the next transition, independently of UCI changes.'));
+function scriptEditor(settings, enabled, role) {
+	const hookPath = '/etc/routerha/' + role.toLowerCase() + '.sh';
+	const field = settings.taboption('scripts', form.DummyValue, '_' + role, role,
+		_('Runs as root before service actions for this role. Saving this file takes effect at the next transition.'));
+	field.depends('scripts', '1');
 	field.parse = async () => {};
 	field.load = () => L.hasViewPermission() ? L.resolveDefault(fs.read(hookPath), null) : null;
 	let editor, original;
@@ -34,7 +35,7 @@ function scriptEditor(section, electionOnly) {
 		const button = E('button', {
 			'type': 'button', 'class': 'btn cbi-button-action',
 			click: ui.createHandlerFn(null, async () => {
-				if (electionOnly() || !field.dirty())
+				if (!enabled() || !field.dirty())
 					return;
 				const value = content();
 				try {
@@ -167,34 +168,33 @@ return view.extend({
 		};
 
 		const settings = map.section(form.NamedSection, 'main', 'global');
-		settings.tab('cluster', _('Cluster'));
-		const main = { option: (...args) => settings.taboption('cluster', ...args) };
-		const mode = required(main, form.ListValue, 'mode', _('Operating mode'),
-			_('Election-only nodes exchange real heartbeats and elect a master only among themselves. Local actions are simulated. Switching from a running normal instance first performs its real BACKUP actions.'));
-		mode.value('normal', _('Normal'));
-		mode.value('election', _('Election only'));
-		mode.default = 'normal';
-		const electionOnly = () => mode.formvalue('main') === 'election';
-		// Do not show stale gateway errors after choosing election only.
 		const checks = diagnostics(report);
-		const showChecks = value => { checks.hidden = !!report?.mode && report.mode !== value; };
-		showChecks(uci.get('routerha', 'main', 'mode') ?? mode.default);
-		mode.onchange = (ev, sid, value) => showChecks(value);
+		const toggles = {};
+		const enabled = key => toggles[key].formvalue('main') === '1';
 
-		function businessTab(tab, title, ...args) {
-			settings.tab(tab, title);
-			const field = settings.taboption(tab, form.SectionValue, '_' + tab, ...args);
-			field.depends('mode', 'normal');
-			// SectionValue.parse() delegates even when the whole tab is hidden.
+		function tab(key, title, option, label, description) {
+			settings.tab(key, title);
+			const group = { option: (...args) => settings.taboption(key, ...args) };
+			const flag = required(group, form.Flag, option, label, description);
+			flag.default = '0';
+			toggles[key] = flag;
+			flag.onchange = () => { checks.hidden = true; };
+			return group;
+		}
+
+		function content(key, id, ...args) {
+			const field = settings.taboption(key, form.SectionValue, '_' + id, ...args);
+			field.depends(key, '1');
+			// SectionValue delegates even when hidden. Preserve all inactive UCI values.
 			const parse = field.parse.bind(field);
-			field.parse = sid => electionOnly() ? Promise.resolve() : parse(sid);
+			field.parse = sid => enabled(key) ? parse(sid) : Promise.resolve();
 			return field.subsection;
 		}
 
-		const enabled = required(main, form.Flag, 'enabled', _('Enable RouterHA'),
-			_('Normal mode immediately applies BACKUP actions at startup. Check the selected interfaces and services first.'));
+		const main = tab('cluster', _('Cluster settings'), 'enabled', _('Enable RouterHA'),
+			_('Nodes with the same cluster ID elect one master, even when no actions are enabled. Use a separate cluster ID for tests.'));
 		const base = required(main, form.ListValue, 'interface', _('Management and heartbeat interface'),
-			_('Use a unique management IPv4 address on each node. Normal mode also requires DHCP and RA to be disabled on this interface.'));
+			_('Use a unique management IPv4 address on each node. Enabled modules apply their BACKUP actions at startup.'));
 		addNetworks(base, uci.get('routerha', 'main', 'interface'));
 
 		const cluster = main.option(form.Value, 'cluster_id', _('Cluster ID'),
@@ -216,7 +216,9 @@ return view.extend({
 		delay.depends('preempt', '1');
 		delay.retain = true;
 
-		const gateway = businessTab('gateway', _('Shared gateway'), form.NamedSection, 'gateway', 'gateway', null,
+		tab('gateway', _('Shared gateway'), 'gateway', _('Enable shared gateway'),
+			_('Disable DHCP and RA on the management interface before enabling the shared gateway.'));
+		const gateway = content('gateway', 'gateway', form.NamedSection, 'gateway', 'gateway', null,
 			_('Use the same gateway addresses and MAC on all nodes. The shared IPv4 address must be in the management subnet.'));
 		const ip = gateway.option(form.Value, 'ipaddr', _('Shared IPv4 address / prefix'));
 		ip.placeholder = '192.0.2.1/24';
@@ -228,23 +230,29 @@ return view.extend({
 		const metric = required(gateway, form.Value, 'metric', _('Route metric'));
 		metric.default = '10';
 		metric.datatype = 'range(0,65535)';
+		const server = content('gateway', 'dhcp', form.NamedSection, 'ipv4', 'dhcp', _('DHCPv4'),
+			_('Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically.'));
+		const ipv4 = required(server, form.Flag, 'enabled', _('Enable DHCPv4 on the shared gateway'));
+		const v4 = fragment(server, 'ipv4', _('DHCPv4 options'));
+		v4.depends('enabled', '1');
+		v4.retain = true;
+
 		const ipv6 = required(gateway, form.Flag, 'ipv6', _('Enable shared IPv6 and RA settings'));
 		const ip6 = gateway.option(form.Value, 'ip6addr', _('Static IPv6 ULA / prefix'));
 		ip6.placeholder = 'fd42:100::1/64';
 		ip6.datatype = 'and(cidr6,ip6ula)';
+		ip6.depends('ipv6', '1');
+		ip6.retain = true;
+		const v6 = fragment(gateway, 'ipv6', _('IPv6, RA and DHCPv6 options'));
+		v6.depends('ipv6', '1');
+		v6.retain = true;
 
-		const server = businessTab('dhcp', _('DHCP and RA'), form.NamedSection, 'ipv4', 'dhcp', null,
-			_('Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically.'));
-		const ipv4 = required(server, form.Flag, 'enabled', _('Enable DHCPv4 on the shared gateway'));
-		const v4 = fragment(server, 'ipv4', _('DHCPv4 options'));
-		const v6 = fragment(server, 'ipv6', _('IPv6, RA and DHCPv6 options'));
-		v6.description = _('These options take effect when IPv6 is enabled on the Shared gateway tab.');
-
-		const managed = businessTab('managed', _('Role switching'), form.NamedSection, 'managed', 'interface');
+		tab('interfaces', _('Interface control'), 'interfaces', _('Enable interface control'));
+		const managed = content('interfaces', 'managed', form.NamedSection, 'managed', 'interface');
 		const interfaces = interfaceList(managed, base, networks, report?.protection);
-		const script = scriptEditor(managed, electionOnly);
 
-		const table = businessTab('services', _('Services'), form.TableSection, 'service', null,
+		tab('services', _('Service control'), 'services', _('Enable service control'));
+		const table = content('services', 'services', form.TableSection, 'service', null,
 			_('Services run in the order shown. Unlisted services are left alone.'));
 		table.anonymous = table.addremove = table.sortable = true;
 		const service = required(table, form.Value, 'name', _('Service'));
@@ -263,38 +271,47 @@ return view.extend({
 			action.value('disable_stop', _('Disable and stop'));
 		}
 
+		tab('scripts', _('Advanced scripts'), 'scripts', _('Enable role scripts'));
+		const scripts = ['MASTER', 'BACKUP'].map(role => scriptEditor(settings, () => enabled('scripts'), role));
+
 		const parse = map.parse.bind(map);
 		map.parse = async () => {
-			const active = enabled.formvalue('main') === '1';
-			if (active && !cluster.formvalue('main'))
+			if (enabled('cluster') && !cluster.formvalue('main'))
 				throw new TypeError(_('Set the cluster ID before enabling RouterHA.'));
-			if (active && !networks.includes(base.formvalue('main')))
+			if (enabled('cluster') && !networks.includes(base.formvalue('main')))
 				throw new TypeError(_('Choose an existing management and heartbeat interface.'));
-			if (electionOnly())
-				return parse();
-
-			if (active && (!ip.formvalue('gateway') || !mac.formvalue('gateway')))
-				throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling normal mode.'));
-			if (ipv6.formvalue('gateway') === '1' && !ip6.formvalue('gateway'))
-				throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
-			interfaces.checkSelection(base.formvalue('main'));
-			if (script.dirty())
+			if (enabled('interfaces'))
+				interfaces.checkSelection(base.formvalue('main'));
+			if (enabled('scripts') && scripts.some(field => field.dirty()))
 				throw new TypeError(_('Save the script separately before saving the configuration.'));
-			const names = table.cfgsections().map(sid => service.formvalue(sid)).filter(Boolean);
-			if (!names.every(selectable))
-				throw new TypeError(_('Invalid or protected service'));
-			if (new Set(names).size !== names.length)
-				throw new TypeError(_('Select each service only once.'));
+			if (enabled('services')) {
+				const names = table.cfgsections().map(sid => service.formvalue(sid)).filter(Boolean);
+				if (!names.every(selectable))
+					throw new TypeError(_('Invalid or protected service'));
+				if (new Set(names).size !== names.length)
+					throw new TypeError(_('Select each service only once.'));
+			}
 
-			const a = dhcp.parse(v4.formvalue('ipv4'), 'IPv4');
-			const b = dhcp.parse(v6.formvalue('ipv4'), 'IPv6');
-			if (ipv4.formvalue('ipv4') === '1' && ipv6.formvalue('gateway') === '1' &&
-			    Object.keys(a).some(key => key in b))
-				throw new TypeError(_('An option cannot be set in both DHCP editors at once.'));
+			let a, b;
+			if (enabled('gateway')) {
+				if (!ip.formvalue('gateway') || !mac.formvalue('gateway'))
+					throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling the shared gateway.'));
+				if (ipv4.formvalue('ipv4') === '1')
+					a = dhcp.parse(v4.formvalue('ipv4'), 'IPv4');
+				if (ipv6.formvalue('gateway') === '1') {
+					if (!ip6.formvalue('gateway'))
+						throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
+					b = dhcp.parse(v6.formvalue('gateway'), 'IPv6');
+				}
+				if (a && b && Object.keys(a).some(key => key in b))
+					throw new TypeError(_('An option cannot be set in both DHCP editors at once.'));
+			}
 
 			await parse();
-			dhcp.update(uci, 'ipv4', a);
-			dhcp.update(uci, 'ipv6', b);
+			if (a)
+				dhcp.update(uci, 'ipv4', a);
+			if (b)
+				dhcp.update(uci, 'ipv6', b);
 		};
 
 		return E('div', {}, [

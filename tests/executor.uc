@@ -53,13 +53,13 @@ t += 3000;
 q.advance();
 assert(q.drained());
 assert(join(',',history) == 'switch:MASTER,switch:BACKUP,repair:BACKUP,switch:MASTER,switch:BACKUP');
-const cfg = { services: [
+const cfg = { modules:{ scripts:true }, gateway:{}, services: [
 	{ name: 'test', master: 'enable_restart', backup:'disable_stop' },
 	{ name: 'other', master: 'none', backup:'start' }
 ] };
 function names(role, mode) { return join(',', map(plan(cfg,role,mode), s => s.name)); }
-assert(names('MASTER','switch') == 'network,custom.sh,test enable,test restart');
-assert(names('BACKUP','switch') == 'custom.sh,test disable,test stop,other start,network');
+assert(names('MASTER','switch') == 'network,master.sh,test enable,test restart');
+assert(names('BACKUP','switch') == 'backup.sh,test disable,test stop,other start,network');
 assert(names('MASTER','repair') == 'network');
 let tasks = [];
 const m = queue((role,mode,done) => { push(tasks,mode); done([]); }, () => t);
@@ -71,28 +71,19 @@ t += 3000;
 m.advance();
 assert(join(',',tasks) == 'switch,repair');
 
-// The simulated queue uses the same cooldown, coalescing and STOP semantics.
-const sim = queue(null, () => t);
-sim.request('BACKUP');
-assert(sim.status().last_result === 'BACKUP SIMULATED');
-sim.request('MASTER');
-assert(sim.status().pending == 'MASTER');
-sim.request('BACKUP');
-assert(!sim.status().pending);
-sim.request('MASTER');
-t += 2999;
-sim.advance();
-assert(sim.status().pending == 'MASTER' && sim.status().protection_remaining_ms == 1);
-t++;
-sim.advance();
-assert(sim.status().last_result === 'MASTER SIMULATED');
-sim.maintain('MASTER');
-sim.stop();
-assert(!sim.drained() && sim.status().pending == 'BACKUP');
-t += 3000;
-sim.advance();
-assert(sim.status().last_result === 'BACKUP SIMULATED');
-t += 3000;
-sim.advance();
-assert(sim.drained());
+for (let mask = 0; mask < 16; mask++) {
+	let spec = {
+		modules:{ scripts:!!(mask & 8) }, gateway:(mask & 1) ? {} : null,
+		networks:(mask & 2) ? ['wan'] : [], services:(mask & 4) ? cfg.services : []
+	};
+	for (let role in ['MASTER', 'BACKUP']) {
+		let steps = plan(spec, role, 'switch');
+		let names = map(steps, s => s.name);
+		assert((index(names,'network') >= 0) == !!(mask & 3));
+		assert((index(names,lc(role)+'.sh') >= 0) == !!(mask & 8));
+		assert((index(names,'other start') >= 0) == (role == 'BACKUP' && !!(mask & 4)));
+		assert(index(names,role == 'MASTER' ? 'backup.sh' : 'master.sh') == -1);
+		assert(length(plan(spec,role,'repair')) == (mask & 1));
+	}
+}
 print('executor scenarios passed\n');

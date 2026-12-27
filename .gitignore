@@ -1,0 +1,14 @@
+/build/
+/dist/
+*.apk
+*.ipk
+*.pcap
+*.pcapng
+*.key
+*.pem
+*.private.*
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/

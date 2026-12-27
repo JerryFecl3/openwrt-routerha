@@ -65,6 +65,7 @@ def simulated(node, master, peers=1):
 
 def check(node, original):
     assert not node.json('ubus call routerha check')['errors']
+    assert node.json('ubus call routerha check')['protection']['lan']['lan'] == 'management'
     assert snapshot(node) == original, node.ip
 
 

@@ -246,11 +246,11 @@ msgstr "主备切换"
 msgid "Managed interfaces"
 msgstr "受控接口"
 
-msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. Do not select the management interface."
-msgstr "主机启用，备机禁用。保留原有 auto 设置。请勿选择管理接口。"
+msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved."
+msgstr "主机启用，备机禁用。保留原有 auto 设置。"
 
-msgid "Edit supplemental script"
-msgstr "编辑补充脚本"
+msgid "Supplemental script"
+msgstr "补充脚本"
 
 msgid "Services"
 msgstr "服务"
@@ -308,3 +308,18 @@ msgstr "每个服务只能选择一次。"
 
 msgid "An option cannot be set in both DHCP editors at once."
 msgstr "两个 DHCP 编辑区不能同时设置同名选项。"
+
+msgid "Deselect"
+msgstr "取消勾选"
+
+msgid "Protected dependency or shared device"
+msgstr "受保护的依赖或共用设备"
+
+msgid "Deselect the protected or unavailable interface"
+msgstr "请取消勾选受保护或不可用的接口"
+
+msgid "Script saved"
+msgstr "脚本已保存"
+
+msgid "Save the script separately before saving the configuration."
+msgstr "请先单独保存补充脚本，再保存配置。"

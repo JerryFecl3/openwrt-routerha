@@ -47,9 +47,9 @@ function status() {
 	return vote ? { ...data, ...vote.status(at) } : data;
 }
 
-function probe() {
+function probe(includeProtection) {
 	try {
-		report = config.read(net);
+		report = config.read(net, includeProtection);
 		if (report.cfg.mode === 'normal' && !length(report.errors))
 			report.errors = inspect(report.cfg);
 	}
@@ -148,9 +148,9 @@ function drain() {
 	jobs.stop();
 }
 
-function inspectNow(allowReload) {
+function inspectNow(allowReload, includeProtection) {
 	nextCheck = now() + retry;
-	let valid = probe(), cfg = report.cfg;
+	let valid = probe(includeProtection), cfg = report.cfg;
 	if (draining)
 		return;
 	// Finish the old queue under its original authority. A simulated MASTER
@@ -238,8 +238,8 @@ const rpcArgs = { ubus_rpc_session: '' };
 const object = bus.publish('routerha', {
 	status: { args: rpcArgs, call: req => { req.reply(status()); } },
 	check: { args: rpcArgs, call: req => {
-		inspectNow(false);
-		req.reply({ mode:report.cfg.mode, errors:report.errors, warnings:report.warnings });
+		inspectNow(false, true);
+		req.reply({ mode:report.cfg.mode, protection:report.protection, errors:report.errors, warnings:report.warnings });
 	} }
 });
 if (!object)

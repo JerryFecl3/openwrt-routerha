@@ -11,9 +11,70 @@ function members(value) {
 	return value ? split(trim(value), /[ \t]+/) : [];
 }
 
+// Traverse from the management device to its lower devices only. Two
+// independent VLANs sharing a physical parent must not protect each other.
+export function protection(c, live) {
+	let edges = {}, owners = {};
+	function edge(from, to) {
+		if (to)
+			push(edges[from] ??= [], to);
+	}
+
+	c.foreach('network', 'interface', s => {
+		let name = s['.name'], runtime = live?.[name];
+		for (let dev in [...members(s.device), ...members(s.ifname), runtime?.device, runtime?.l3_device]) {
+			if (!dev)
+				continue;
+			edge('@' + name, dev);
+			push(owners[dev] ??= [], name);
+		}
+	});
+	c.foreach('network', 'device', s => {
+		if (s.name)
+			for (let dev in [...members(s.ifname), ...members(s.ports)])
+				edge(s.name, dev);
+	});
+	c.foreach('network', 'bridge-vlan', s => {
+		if (s.device)
+			for (let port in members(s.ports))
+				edge(s.device, split(port, ':')[0]);
+	});
+
+	return function(base, device) {
+		let blocked = {}, seen = {}, pending = ['@' + base, device];
+		while (length(pending)) {
+			let ref = pop(pending);
+			if (!ref || seen[ref])
+				continue;
+			seen[ref] = true;
+			if (substr(ref, 0, 1) == '@')
+				blocked[substr(ref, 1)] = 'dependency';
+			for (let next in edges[ref])
+				push(pending, next);
+			let vlan = match(ref, /^(.+)\.[0-9]+$/);
+			if (vlan)
+				push(pending, vlan[1]);
+		}
+		// An alias of a protected interface is also unsafe. Do not follow
+		// the other devices of an alias back into unrelated networks.
+		let refs = [...keys(seen), 'lo', '@lo', '@loopback', 'ha-lan', '@lan_share'];
+		for (let i = 0; i < length(refs); i++)
+			for (let name in owners[refs[i]]) {
+				if (!blocked[name]) {
+					blocked[name] = 'dependency';
+					push(refs, '@' + name);
+				}
+			}
+		for (let name in ['lo', 'loopback', 'lan_share'])
+			blocked[name] = 'reserved';
+		blocked[base] = 'management';
+		return blocked;
+	};
+}
+
 // Check again against the current UCI contents, even if the daemon already
 // validated this snapshot before waiting for its turn in the execution queue.
-export function applicable(c, cfg, errors) {
+export function applicable(c, cfg, errors, live) {
 	let zones = [];
 	c.foreach('firewall', 'zone', s => {
 		if (index(members(s.network), cfg.interface) >= 0)
@@ -24,12 +85,16 @@ export function applicable(c, cfg, errors) {
 		push(errors, '基础接口所属防火墙区域不存在或不唯一');
 
 	let networks = [];
-	let base = c.get('network', cfg.interface, 'device');
+	let guard = protection(c, live);
+	let blocked = guard(cfg.interface, cfg.device);
+	// A reload can still be draining the old queue after the user picked
+	// a new management interface. Both paths must survive that demotion.
+	let next = c.get('routerha', 'main', 'interface');
+	if (next && next != cfg.interface)
+		blocked = { ...blocked, ...guard(next) };
 	for (let name in cfg.networks) {
 		let iface = c.get_all('network', name);
-		if (name == cfg.interface || name == 'lan_share' || name == 'loopback' ||
-		    iface?.['.type'] != 'interface' || (base && iface.device == base) ||
-		    iface.device == cfg.device || iface.device == '@' + cfg.interface)
+		if (blocked[name] || iface?.['.type'] != 'interface')
 			push(errors, '不允许操作或找不到接口 ' + name);
 		else
 			push(networks, name);

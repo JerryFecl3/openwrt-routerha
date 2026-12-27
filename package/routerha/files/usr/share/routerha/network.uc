@@ -205,11 +205,22 @@ function reconcile(cfg, role, mode, errors) {
 		}
 		return;
 	}
+	let bus = ubus.connect(null, 2);
+	if (!bus)
+		die('无法连接 ubus');
 	if (!cleanup) {
 		let blockers = check(c, owned);
 		// A removed WAN or a missing zone must not trap the old MASTER
 		// on the shared IP. Skip only those targets during a demotion.
-		cfg = applicable(c, cfg, !master && owned ? errors : blockers);
+		let live = {};
+		if (mode == 'switch' && length(cfg.networks)) {
+			let dump = call(bus, 'network.interface', 'dump');
+			if (!dump?.interface)
+				die('无法核实管理接口依赖');
+			for (let entry in dump.interface)
+				live[entry.interface] = entry;
+		}
+		cfg = applicable(c, cfg, !master && owned ? errors : blockers, live);
 		if (length(blockers))
 			die(join(' / ', blockers));
 	}
@@ -223,9 +234,6 @@ function reconcile(cfg, role, mode, errors) {
 	let state = fs.stat(JOURNAL) ? json(fs.readfile(JOURNAL)) : {};
 	function save() { atomic(JOURNAL, sprintf('%J', state)); }
 
-	let bus = ubus.connect(null, 2);
-	if (!bus)
-		die('无法连接 ubus');
 
 	// Prepare the entire transaction before any interface change.
 	stage(c, cfg, role, mode);

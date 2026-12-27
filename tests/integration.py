@@ -91,7 +91,12 @@ def test_pair(a, b):
     b.run('ping -c 1 -W 3 192.0.2.1 && ping -c 1 -W 3 192.0.2.9')
     a.run('ip -6 addr show dev ha-lan | grep -F fd42:100::1/64')
     b.run('ip -4 route show default | grep -F 192.0.2.1')
-    b.run('udhcpc -f -n -q -t 4 -T 2 -i eth0 -s /bin/true')
+    try:
+        b.run('udhcpc -f -n -q -t 4 -T 2 -i eth0 -s /bin/true')
+    except RuntimeError:
+        print(a.run("logread | grep -E 'dnsmasq|routerha' | tail -40; uci show dhcp.lan_share; "
+                    "grep -E 'dhcp-range|no-dhcp-interface' /var/etc/dnsmasq.conf.*", check=False))
+        raise
     b.run('ip -6 addr add fd42:100::2/64 dev eth0 nodad && ping6 -c 1 -W 3 fd42:100::1')
     b.run('ip -6 addr del fd42:100::2/64 dev eth0')
     link = check_ra(a, b)

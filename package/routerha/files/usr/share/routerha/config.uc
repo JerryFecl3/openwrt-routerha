@@ -1,6 +1,7 @@
 // Build an immutable snapshot for a whole transition, never evaluate UCI as shell.
 import * as uci from 'uci';
 import * as fs from 'fs';
+import { protection } from './netconfig.uc';
 
 const actions = ['none', 'start', 'stop', 'restart', 'enable_start', 'enable_restart', 'disable_stop'];
 const protected = ['routerha', 'network', 'firewall', 'dnsmasq', 'odhcpd', 'rpcd', 'ubus'];
@@ -86,7 +87,7 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 		push(errors, '集群标识应为 16 位小写十六进制字符');
 	if (!number(main.priority ?? '100', 1, 254) || !number(main.preempt_delay ?? '10', 0, 3600))
 		push(errors, '优先级应为 1～254，抢占延迟应为 0～3600 秒');
-	if (!match(name || '', /^[A-Za-z0-9_]+$/) || name == 'loopback' || name == 'lan_share' ||
+	if (!match(name || '', /^[A-Za-z0-9_]+$/) || index(['lo','loopback','lan_share'], name) >= 0 ||
 	    base?.['.type'] != 'interface' || !runtime.up || !match(cfg.device || '', /^[a-zA-Z0-9_.-]{1,15}$/) ||
 	    index(['lo','ha-lan'], cfg.device) >= 0 || !cfg.ip || cfg.prefix < 1 || cfg.prefix > 30)
 		push(errors, '基础接口须常驻，具有有效的管理 IPv4 地址和设备');
@@ -161,11 +162,10 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 		push(errors, '基础接口必须属于唯一的防火墙区域');
 	cfg.zone = zones[0];
 
+	let blocked = protection(c, live)(name, cfg.device);
 	for (let n in cfg.networks) {
 		let iface = c.get_all('network', n);
-		if (!match(n, /^[a-zA-Z0-9_]+$/) || index(['loopback','lan_share',name], n) >= 0 ||
-		    iface?.['.type'] != 'interface' || (base?.device && iface.device == base.device) ||
-		    (cfg.device && (iface?.device == cfg.device || live[n]?.l3_device == cfg.device)))
+		if (!match(n, /^[a-zA-Z0-9_]+$/) || blocked[n] || iface?.['.type'] != 'interface')
 			push(errors, '禁止接管或找不到接口 ' + n);
 		else if (on(iface.auto ?? '1'))
 			push(warnings, n + ' 建议设置 auto=0，降低启动时业务冲突风险');
@@ -184,7 +184,7 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 	return { cfg, errors, warnings };
 }
 
-export function read(bus) {
+export function read(bus, includeProtection) {
 	let data = bus.call('network.interface', 'dump', {}), live = {};
 	for (let entry in data?.interface) {
 		live[entry.interface] = entry;
@@ -196,6 +196,14 @@ export function read(bus) {
 		die('RouterHA 配置不可读或有未提交的改动');
 	let report = validate(c, live, fs.access('/sys/module/macvlan'),
 		trim(fs.readfile('/proc/sys/kernel/hostname') || ''), n => fs.access('/etc/init.d/' + n, 'x'));
+	if (includeProtection && data?.interface) {
+		let guard = protection(c, live);
+		report.protection = {};
+		c.foreach('network', 'interface', s => {
+			let id = s['.name'];
+			report.protection[id] = guard(id);
+		});
+	}
 	report.resources = [];
 	if (report.cfg.mode !== 'normal')
 		return report;

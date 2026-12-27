@@ -1,7 +1,7 @@
 // This test writes UCI only in a new, private directory. No ubus, network or service operations.
 import * as fs from 'fs';
 import { cursor } from 'uci';
-import { applicable, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
+import { protection, applicable, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
 
 let dir = '/tmp/routerha-uci-' + clock(true)[1];
 assert(fs.mkdir(dir, 0700));
@@ -33,6 +33,42 @@ c.set('firewall', 'guest', 'network', 'guest vpn2');
 c.set('dhcp', 'lan', 'dhcp');
 c.set('dhcp', 'lan', 'ignore', '1');
 c = save(c);
+// Directional dependencies, runtime names, aliases, VLANs and management migration.
+let topology = fresh();
+function bind(name, device) {
+	topology.set('network', name, 'interface');
+	topology.set('network', name, 'device', device);
+}
+bind('management', '@lan');
+bind('backup', '@management');
+bind('alias', '@backup');
+bind('port', 'eth0');
+bind('sibling', 'eth0.20');
+bind('other', 'br-lan.20');
+bind('same', 'br-lan');
+bind('wan6', '@wan');
+bind('lo_user', 'lo');
+bind('cycle1', '@cycle2');
+bind('cycle2', '@cycle1');
+topology.set('network','bridge','device');
+topology.set('network','bridge','name','br-lan');
+topology.set('network','bridge','ports',['eth0.10','eth1']);
+let guard = protection(topology, { runtime: { device:'eth1' } });
+let blocked = guard('management');
+for (let n in ['management','lan','backup','alias','port','same','lo_user','lan_share','loopback'])
+	assert(blocked[n], 'missing protection for ' + n);
+for (let n in ['wan','wan6','sibling','other','cycle1'])
+	assert(!blocked[n], 'overprotection of ' + n);
+assert(guard('cycle1').cycle2);
+assert(!guard('port').sibling);
+let warnings = [];
+let filtered = applicable(topology, { ...cfg, networks:['backup','port','sibling','other','wan'] },
+	warnings, { wan:{ l3_device:'eth1' } });
+assert(join(' ', filtered.networks) == 'sibling other' && length(warnings) == 3);
+assert(fs.writefile(dir + '/routerha', "config global 'main'\n option interface 'wan'\n"));
+let changing = fresh();
+assert(!length(applicable(changing, cfg, []).networks));
+fs.unlink(dir + '/routerha');
 assert(!length(conflicts(c, false)));
 c.set('network', 'lan_share', 'interface');
 assert(length(conflicts(c, false)));

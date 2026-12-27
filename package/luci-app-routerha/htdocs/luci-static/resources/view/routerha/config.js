@@ -16,40 +16,104 @@ function selectable(name) {
 	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) && !protectedServices.has(name);
 }
 
-async function editScript(electionOnly) {
-	if (electionOnly())
-		return;
-	let script;
-	try {
-		script = await fs.read(hookPath);
+function scriptEditor(section, electionOnly) {
+	const field = section.option(form.DummyValue, '_script', _('Supplemental script'),
+		_('Runs as root with MASTER or BACKUP before service actions. Saving this file takes effect at the next transition, independently of UCI changes.'));
+	field.parse = async () => {};
+	field.load = () => L.hasViewPermission() ? L.resolveDefault(fs.read(hookPath), null) : null;
+	let editor, original;
+	const content = () => editor.getValue().replace(/\r\n?/g, '\n');
+	field.dirty = () => editor && content() !== original;
+	field.renderWidget = (sid, index, script) => {
+		editor = null;
+		if (script == null)
+			return E('p', {}, [ _('Could not read the script') ]);
+		original = script.replace(/\r\n?/g, '\n');
+		editor = new ui.Textarea(original, { monospace: true, rows: 16, wrap: false });
+		const status = E('span', { 'role': 'status' });
+		const button = E('button', {
+			'type': 'button', 'class': 'btn cbi-button-action',
+			click: ui.createHandlerFn(null, async () => {
+				if (electionOnly() || !field.dirty())
+					return;
+				const value = content();
+				try {
+					await fs.write(hookPath, value, 0o700);
+					original = value;
+					status.textContent = field.dirty() ? '' : _('Script saved');
+				}
+				catch (err) {
+					ui.addNotification(null, E('p', {}, [ _('Could not save the script'), ' · ', err.message ]));
+				}
+			})
+		}, [ _('Save script') ]);
+		return E('div', { input: () => { status.textContent = ''; } }, [
+			E('code', {}, [ hookPath ]), editor.render(), button, ' ', status
+		]);
+	};
+	return field;
+}
+
+function interfaceList(section, base, networks, protection) {
+	const field = section.option(form.DummyValue, 'network', _('Managed interfaces'),
+		_('Enabled on MASTER and disabled on BACKUP. The auto setting is preserved.'));
+	const saved = () => L.toArray(uci.get('routerha', 'managed', 'network'));
+	let rows;
+	const reason = (name, link) => {
+		if (!networks.includes(name))
+			return _('Unavailable');
+		if (name === link)
+			return _('Management and heartbeat interface');
+		if (!protection?.[link])
+			return _('RouterHA check unavailable');
+		return protection[link][name] ? _('Protected dependency or shared device') : '';
+	};
+	function refresh(link) {
+		for (const row of rows || []) {
+			const why = reason(row.name, link);
+			row.box.disabled = !!why || !L.hasViewPermission();
+			row.note.textContent = why;
+			row.label.style.opacity = row.box.disabled ? '0.6' : '';
+			row.clear.hidden = !(why && row.box.checked && L.hasViewPermission());
+		}
 	}
-	catch (err) {
-		ui.addNotification(null, E('p', {}, [ _('Could not read the script'), ' · ', err.message ]));
-		return;
-	}
-	const editor = new ui.Textarea(script, { monospace: true, rows: 16, wrap: false });
-	ui.showModal(hookPath, [
-		E('p', {}, [ _('Runs as root with MASTER or BACKUP before service actions. Saving this file takes effect at the next transition, independently of UCI changes.') ]),
-		editor.render(),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', click: ui.hideModal }, [ _('Cancel') ]),
-			' ',
-			E('button', {
-				'class': 'btn cbi-button-action',
-				click: ui.createHandlerFn(null, async () => {
-					const value = editor.getValue().replace(/\r\n?/g, '\n');
-					try {
-						if (!electionOnly() && script !== value)
-							await fs.write(hookPath, value, 0o700);
-						ui.hideModal();
-					}
-					catch (err) {
-						ui.addNotification(null, E('p', {}, [ _('Could not save the script'), ' · ', err.message ]));
-					}
-				})
-			}, [ _('Save script') ])
-		])
-	]);
+	base.onchange = (ev, sid, value) => refresh(value);
+	field.renderWidget = () => {
+		const selected = saved();
+		rows = [];
+		for (const name of new Set([...networks, ...selected])) {
+			const box = E('input', { type: 'checkbox', value: name });
+			box.checked = selected.includes(name);
+			const note = E('small', {});
+			const label = E('label', { style: 'display:flex;align-items:center;gap:.6em' }, [ box, name, note ]);
+			const clear = E('button', { type: 'button', 'class': 'btn', click: () => {
+				box.checked = false;
+				clear.hidden = true;
+			} }, [ _('Deselect') ]);
+			rows.push({ name, box, label, note, clear });
+		}
+		refresh(uci.get('routerha', 'main', 'interface'));
+		return E('div', { style: 'display:grid;gap:.6em' }, rows.map(row =>
+			E('div', { style: 'display:flex;align-items:center;gap:1em' }, [ row.label, row.clear ])));
+	};
+	field.formvalue = () => rows ? rows.filter(r => r.box.checked).map(r => r.name) : saved();
+	field.checkSelection = link => {
+		for (const name of field.formvalue()) {
+			const why = reason(name, link);
+			if (why)
+				throw new TypeError(_('Deselect the protected or unavailable interface') + ' ' + name + ' · ' + why);
+		}
+	};
+	field.parse = async sid => {
+		const before = saved(), after = field.formvalue();
+		if (before.length === after.length && before.every(name => after.includes(name)))
+			return;
+		if (after.length)
+			uci.set('routerha', sid, 'network', after);
+		else
+			uci.unset('routerha', sid, 'network');
+	};
+	return field;
 }
 
 function diagnostics(report) {
@@ -90,8 +154,9 @@ return view.extend({
 
 	async render({ report, services }) {
 		const map = new form.Map('routerha', 'RouterHA');
-		const networks = uci.sections('network', 'interface').map(s => s['.name'])
-			.filter(name => ![ 'loopback', 'lan_share' ].includes(name));
+		const networks = uci.sections('network', 'interface')
+			.filter(s => s.device !== 'lo' && ![ 'lo', 'loopback', 'lan_share' ].includes(s['.name']))
+			.map(s => s['.name']);
 		// Keep missing interfaces visible. A save must never silently reassign the management link.
 		const addNetworks = (option, saved) => {
 			for (const name of networks)
@@ -176,11 +241,8 @@ return view.extend({
 		v6.description = _('These options take effect when IPv6 is enabled on the Shared gateway tab.');
 
 		const managed = businessTab('managed', _('Role switching'), form.NamedSection, 'managed', 'interface');
-		const interfaces = managed.option(form.MultiValue, 'network', _('Managed interfaces'),
-			_('Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. Do not select the management interface.'));
-		addNetworks(interfaces, uci.get('routerha', 'managed', 'network'));
-		const script = managed.option(form.Button, '_script', _('Edit supplemental script'));
-		script.onclick = () => editScript(electionOnly);
+		const interfaces = interfaceList(managed, base, networks, report?.protection);
+		const script = scriptEditor(managed, electionOnly);
 
 		const table = businessTab('services', _('Services'), form.TableSection, 'service', null,
 			_('Services run in the order shown. Unlisted services are left alone.'));
@@ -215,11 +277,9 @@ return view.extend({
 				throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling normal mode.'));
 			if (ipv6.formvalue('gateway') === '1' && !ip6.formvalue('gateway'))
 				throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
-			const selected = L.toArray(interfaces.formvalue('managed'));
-			if (selected.includes(base.formvalue('main')))
-				throw new TypeError(_('The management interface cannot be managed by RouterHA.'));
-			if (active && selected.some(name => !networks.includes(name)))
-				throw new TypeError(_('Choose existing interfaces other than loopback and lan_share.'));
+			interfaces.checkSelection(base.formvalue('main'));
+			if (script.dirty())
+				throw new TypeError(_('Save the script separately before saving the configuration.'));
 			const names = table.cfgsections().map(sid => service.formvalue(sid)).filter(Boolean);
 			if (!names.every(selectable))
 				throw new TypeError(_('Invalid or protected service'));

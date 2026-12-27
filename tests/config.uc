@@ -118,6 +118,14 @@ reject('routerha',id,'name','../sh');
 reject('routerha',id,'master','custom');
 reject('routerha',id,'name','routerha');
 assert(!length(check().errors));
+assert(check().cfg.services[0].start_timeout === 10);
+for (let bad in ['0','-1','01','1.5','61','45s',['12']])
+	reject('routerha',id,'start_timeout',bad);
+for (let n in [1,10,45,60]) {
+	c.set('routerha',id,'start_timeout',''+n);
+	assert(check().cfg.services[0].start_timeout === n);
+}
+c.delete('routerha',id,'start_timeout');
 
 // All four independent modules can be combined, without granting authority
 // over any disabled module or checking its saved settings.

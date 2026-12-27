@@ -78,8 +78,11 @@ export function plan(cfg, role, mode) {
 		let action = role == 'MASTER' ? svc.master : svc.backup;
 		if (action == 'none')
 			continue;
-		for (let verb in split(action, '_'))
-			push(steps, { name: svc.name + ' ' + verb, seconds: 10, args: ['/etc/init.d/' + svc.name, verb] });
+		for (let verb in split(action, '_')) {
+			let starting = verb == 'start' || verb == 'restart';
+			let seconds = starting ? (svc.start_timeout ?? 10) : 10;
+			push(steps, { name: svc.name + ' ' + verb, seconds, args: ['/etc/init.d/' + svc.name, verb] });
+		}
 	}
 	if (!cfg.gateway && !length(cfg.networks))
 		return steps;

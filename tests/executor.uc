@@ -61,6 +61,17 @@ function names(role, mode) { return join(',', map(plan(cfg,role,mode), s => s.na
 assert(names('MASTER','switch') == 'network,master.sh,test enable,test restart');
 assert(names('BACKUP','switch') == 'backup.sh,test disable,test stop,other start,network');
 assert(names('MASTER','repair') == 'network');
+assert(plan(cfg,'MASTER','switch')[3].seconds == 10);
+cfg.services[0].start_timeout = 45;
+cfg.services[1].start_timeout = 5;
+function limits(role) {
+	return join(',', map(plan(cfg,role,'switch'), s => s.seconds));
+}
+assert(limits('MASTER') == '30,15,10,45');
+assert(limits('BACKUP') == '15,10,10,5,30');
+cfg.services[0].master = 'enable_start';
+assert(limits('MASTER') == '30,15,10,45');
+cfg.services[0].master = 'enable_restart';
 let tasks = [];
 const m = queue((role,mode,done) => { push(tasks,mode); done([]); }, () => t);
 m.request('MASTER');

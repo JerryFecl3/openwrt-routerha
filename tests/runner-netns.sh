@@ -31,13 +31,31 @@ echo "service $1" >> /tmp/order
 [ "$1" != start ]
 SH
 chmod +x "$r/etc/init.d/sample"
+cat > "$r/etc/init.d/slow" <<'SH'
+#!/bin/sh
+echo "slow $1" >> /tmp/order
+if [ "$1" = restart ]; then
+    sleep 11
+    echo ready >> /tmp/order
+fi
+SH
+cat > "$r/etc/init.d/stuck" <<'SH'
+#!/bin/sh
+sleep 120
+echo unexpected >> /tmp/order
+SH
+chmod +x "$r/etc/init.d/slow" "$r/etc/init.d/stuck"
 cat > "$r/tmp/run.uc" <<'UC'
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import { queue } from '/usr/share/routerha/executor.uc';
 import { now, run } from '/usr/share/routerha/runner.uc';
 uloop.init();
-const cfg = { modules:{scripts:true}, gateway:{}, services: [{name:'sample',master:'start',backup:'disable_stop'}] };
+const cfg = { modules:{scripts:true}, gateway:{}, services: [
+	{name:'slow',master:'enable_restart',backup:'none',start_timeout:45},
+	{name:'stuck',master:'start',backup:'none',start_timeout:1},
+	{name:'sample',master:'start',backup:'disable_stop'}
+] };
 let ticks = 0, start = now(), end, count = 0;
 const q = queue((role, mode, done) => {
 	if (role == 'BACKUP')
@@ -45,8 +63,10 @@ const q = queue((role, mode, done) => {
 	run(cfg, role, mode, errors => {
 		if (role == 'MASTER') {
 			end = now();
-			assert(end - start >= 15000 && ticks > 40);
-			assert(length(errors) == 2 && index(errors[0],'master.sh') >= 0 && index(errors[1],'sample start') >= 0);
+			assert(end - start >= 27000 && ticks > 100);
+			assert(length(errors) == 3 && index(errors[0],'master.sh') >= 0 &&
+				index(errors[1],'stuck start') >= 0 && index(errors[1],'限时 1 秒') >= 0 &&
+				index(errors[2],'sample start') >= 0, sprintf('%J', errors));
 			let pid = trim(fs.readfile('/tmp/sleeper'));
 			let stat = fs.readfile('/proc/' + pid + '/stat');
 			assert(!stat || index(stat, ') Z ') >= 0, 'hook descendant still alive');
@@ -68,8 +88,8 @@ let t = uloop.interval(200, () => {
 });
 uloop.run();
 assert(count == 2);
-assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nservice start\nbackup BACKUP\nservice disable\nservice stop\nnetwork BACKUP\n');
-print('ok: timer responsiveness, hung hook group, partial failure, STOP, cooldown and order\n');
+assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nslow enable\nslow restart\nready\nservice start\nbackup BACKUP\nservice disable\nservice stop\nnetwork BACKUP\n');
+print('ok: timers, hung hook, 11s restart, 1s timeout, partial failure, STOP, cooldown and order\n');
 UC
 unshare -Urnmpf bash -euc '
     mount -t proc proc "$1/proc"

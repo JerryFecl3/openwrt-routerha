@@ -147,6 +147,11 @@ async function main() {
 	assert.equal(writes.length, 1);
 	assert.equal(calls.length, 0);
 	assert.equal(get('main._MASTER', 'button'), null);
+	assert.equal(get('first.start_timeout').placeholder, '10');
+	set(get('first.start_timeout'), '61');
+	await assert.rejects(view.handleSave(), /Start timeout/);
+	assert.equal(calls.length, 0);
+	set(get('first.start_timeout'), '45');
 	set(hook('BACKUP'), 'echo waiting\n');
 	set(select('first.master'), 'restart');
 	await click('button.cbi-button-add');
@@ -159,12 +164,14 @@ async function main() {
 	assert.equal(select('first.master').value, 'restart');
 	await click('tr[data-sid="second"] .cbi-button-remove');
 	assert.equal(select(added + '.master').value, 'enable_start');
+	assert.equal(get('first.start_timeout').value, '45');
 	assert.equal(hook('BACKUP').value, 'echo waiting\n');
 	assert.equal(calls.length, 0);
 	assert.equal(writes.length, 1);
 	await view.handleReset();
 	assert.deepEqual(rows(), ['first', 'second']);
 	assert.equal(select('first.master').value, 'none');
+	assert.equal(get('first.start_timeout').value, '');
 	assert.equal(hook('BACKUP').value, files[backup]);
 	console.log('native add, delete and reset OK');
 	set(hook('MASTER'), 'echo master\n');
@@ -244,6 +251,7 @@ async function main() {
 	const third = rows().at(-1);
 	set(select(third + '.name'), 'svc3');
 	set(select(third + '.backup'), 'restart');
+	set(get(third + '.start_timeout'), '45');
 	await view.handleSave();
 	assert.equal(select(rows().at(-1) + '.backup').value, 'restart');
 	await click('tr[data-sid="first"] .cbi-button-remove');
@@ -255,6 +263,10 @@ async function main() {
 	assert.equal(select(rows()[0] + '.name').value, 'svc3');
 	await view.handleSave();
 	assert.equal(select(rows()[0] + '.name').value, 'svc3');
+	assert.equal(get(rows()[0] + '.start_timeout').value, '45');
+	set(get(rows()[0] + '.start_timeout'), '');
+	await view.handleSave();
+	assert.equal(db.routerha[rows()[0]].start_timeout, undefined);
 	console.log('reorder after deletion OK');
 	set(hook('MASTER'), 'echo alone');
 	await view.handleSaveApply(null, '0');

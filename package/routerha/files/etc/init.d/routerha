@@ -11,7 +11,8 @@ start_service() {
 	procd_set_param command /usr/bin/ucode /usr/share/routerha/main.uc
 	procd_set_param stderr 1
 	procd_set_param respawn 3600 5 5
-	procd_set_param term_timeout 210
+	# In-flight transition and final BACKUP: 2 * (30 + 15 + 45 + 90 + 3) = 366s.
+	procd_set_param term_timeout 390
 	procd_close_instance
 }
 
@@ -31,7 +32,7 @@ service_stopped() {
 	# procd signals asynchronously. Do not race restart or APK removal with STOP.
 	local n=0
 	while ubus -t 1 list routerha 2>/dev/null | grep -qx routerha; do
-		[ "$n" -lt 215 ] || return 1
+		[ "$n" -lt 395 ] || return 1
 		sleep 1
 		n=$((n+1))
 	done

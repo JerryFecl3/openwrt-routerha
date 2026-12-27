@@ -13,6 +13,7 @@ const protectedServices = new Set([ 'routerha', 'network', 'firewall', 'dnsmasq'
 
 const layout = `
 	#cbi-routerha .cbi-value-field { min-width: 0 }
+	#cbi-routerha [data-name="start_timeout"] input { width: 5em; min-width: 0 }
 	@media (max-width: 600px) {
 		#cbi-routerha .cbi-tabmenu > li > a { padding-inline: .25em }
 		#cbi-routerha .cbi-value:not(.hidden) { display: block }
@@ -445,7 +446,8 @@ return view.extend({
 		const managed = content('interfaces', 'managed', form.NamedSection, 'managed', 'interface');
 		const interfaces = interfaceList(managed, base, networks, report?.protection);
 
-		tab('services', _('Service control'), 'services', _('Enable service control'));
+		tab('services', _('Service control'), 'services', _('Enable service control'),
+			_('Set 1–60 seconds for start and restart, or leave blank for 10. Commands with timeouts above 10 seconds share 90 seconds per transition. Other commands share 45 seconds.'));
 		const table = content('services', 'services', form.TableSection, 'service', null,
 			_('Actions run from top to bottom. Drag to reorder. Unlisted services are left alone.'));
 		table.anonymous = table.addremove = true;
@@ -480,6 +482,12 @@ return view.extend({
 			action.value('enable_restart', _('Enable and restart'));
 			action.value('disable_stop', _('Disable and stop'));
 		}
+		const timeout = table.option(form.Value, 'start_timeout', _('Start timeout (s)'));
+		timeout.placeholder = '10';
+		timeout.datatype = 'range(1,60)';
+		timeout.validate = (sid, value) => !value || /^([1-9]|[1-5][0-9]|60)$/.test(value)
+			|| _('Enter a whole number from 1 to 60, or leave blank for 10 seconds.');
+		validateOnUse(timeout, () => enabled('services'));
 
 		tab('scripts', _('Advanced scripts'), 'scripts', _('Enable role scripts'),
 			_('Each script runs as root for up to 15 seconds, independently of service control. Saving writes the files immediately without running them. UCI rollback does not restore scripts.'));

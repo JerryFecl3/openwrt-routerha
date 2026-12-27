@@ -217,6 +217,12 @@ test('editor exposes admin checks, stable switches, protected choices and ordere
 	assert.deepEqual(fields['service.master'].values,
 		['none', 'start', 'stop', 'restart', 'enable_start', 'enable_restart', 'disable_stop']);
 	assert.deepEqual(fields['service.master'].values, fields['service.backup'].values);
+	const timeout = fields['service.start_timeout'];
+	assert.equal(timeout.placeholder, '10');
+	for (const value of ['', '1', '10', '45', '60'])
+		assert.equal(timeout.validate('s1', value), true);
+	for (const value of ['0', '01', '61', '2.2', '-4', 'junk'])
+		assert.notEqual(timeout.validate('s1', value), true);
 	fields['main.cluster_id'].renderWidget().children[1].attrs.click();
 	assert.match(fields['main.cluster_id'].input, /^[0-9a-f]{16}$/);
 });

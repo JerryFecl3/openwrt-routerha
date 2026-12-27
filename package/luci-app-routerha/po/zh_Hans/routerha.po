@@ -204,6 +204,15 @@ msgstr "服务动作从上到下依次执行，可拖动调整顺序。未列出
 msgid "Service"
 msgstr "服务名称"
 
+msgid "Start timeout (s)"
+msgstr "启动超时（秒）"
+
+msgid "Set 1–60 seconds for start and restart, or leave blank for 10. Commands with timeouts above 10 seconds share 90 seconds per transition. Other commands share 45 seconds."
+msgstr "启动和重启可设 1～60 秒，留空默认 10 秒。每次切换时，超时设为 11～60 秒的命令共用 90 秒，其他命令共用 45 秒。"
+
+msgid "Enter a whole number from 1 to 60, or leave blank for 10 seconds."
+msgstr "请填写 1～60 的整数，留空默认 10 秒。"
+
 msgid "Service unavailable or protected"
 msgstr "服务不存在或受保护，请重新选择。"
 

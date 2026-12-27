@@ -19,7 +19,8 @@ export function run(cfg, role, mode, finish) {
 		finish([]);
 		return;
 	}
-	let errors = [], serviceBudget = 45000;
+	// Slow starts must not consume the time reserved for ordinary commands.
+	let errors = [], budgets = { normal:45000, slow:90000 };
 	// A worker orphaned by an unexpected daemon exit keeps its own snapshot.
 	let dir = fs.mkdtemp(root + 'job.XXXXXX');
 	let job = sprintf('%J', {
@@ -39,18 +40,18 @@ export function run(cfg, role, mode, finish) {
 			let step = shift(steps);
 			if (step.name == 'network')
 				push(step.args, dir);
-			let service = step.name != 'network' && !step.hook;
-			if (service && serviceBudget < 1000) {
-				push(errors, step.name + ' 超出整轮服务时限');
+			let pool = step.name == 'network' || step.hook ? null : (step.seconds > 10 ? 'slow' : 'normal');
+			if (pool && budgets[pool] < 1000) {
+				push(errors, step.name + (pool == 'slow' ? ' 启动和重启共用的 90 秒已耗尽' : ' 普通服务命令共用的 45 秒已耗尽'));
 				continue;
 			}
-			let limit = service ? min(step.seconds, int(serviceBudget / 1000)) : step.seconds;
+			let limit = pool ? min(step.seconds, int(budgets[pool] / 1000)) : step.seconds;
 			let started = now();
 			let child = uloop.process('/bin/sh', [
 				'-c', supervise, 'routerha', '' + limit, ...step.args
 			], null, (rc) => {
-				if (service)
-					serviceBudget -= now() - started;
+				if (pool)
+					budgets[pool] -= now() - started;
 				if (rc != 0) {
 					let detail = null;
 					if (step.name == 'network') {
@@ -60,7 +61,7 @@ export function run(cfg, role, mode, finish) {
 					if (type(detail) == 'array' && length(detail))
 						push(errors, ...detail);
 					else
-						push(errors, step.name + (rc == 137 ? ' 超时或被终止' : ' 失败: ' + rc));
+						push(errors, step.name + (rc == 137 ? ' 超时或被终止（限时 ' + limit + ' 秒）' : ' 失败: ' + rc));
 				}
 				next();
 			});

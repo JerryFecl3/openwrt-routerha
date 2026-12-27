@@ -158,8 +158,11 @@ function checkServices(c, cfg, serviceExists, errors) {
 		    length(filter(cfg.services, x => x.name == s.name)) ||
 		    index(actions, s.master ?? 'none') < 0 || index(actions, s.backup ?? 'none') < 0)
 			push(errors, '服务不存在、受保护、重复或动作无效: ' + (s.name || '?'));
+		else if (!number(s.start_timeout ?? '10', 1, 60))
+			push(errors, s.name + ' 启动超时须为 1～60 秒的整数');
 		else
-			push(cfg.services, { name:s.name, master:s.master || 'none', backup:s.backup || 'none' });
+			push(cfg.services, { name:s.name, master:s.master || 'none', backup:s.backup || 'none',
+				start_timeout:int(s.start_timeout ?? '10', 10) });
 	});
 }
 

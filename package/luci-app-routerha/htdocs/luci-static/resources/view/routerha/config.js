@@ -8,7 +8,7 @@
 'require routerha.dhcp as dhcp';
 
 const check = rpc.declare({ object: 'routerha', method: 'check', reject: true });
-const listServices = rpc.declare({ object: 'rc', method: 'list', expect: { '': {} } });
+const listServices = rpc.declare({ object: 'rc', method: 'list', reject: true, expect: { '': {} } });
 const protectedServices = new Set([ 'routerha', 'network', 'firewall', 'dnsmasq', 'odhcpd', 'rpcd', 'ubus' ]);
 
 const layout = `
@@ -29,61 +29,175 @@ const layout = `
 	}
 `;
 
+function validName(name) {
+	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name);
+}
+
 function selectable(name) {
-	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) && !protectedServices.has(name);
+	return validName(name) && !protectedServices.has(name);
 }
 
 function scriptEditor(settings, role, description) {
-	const hookPath = '/etc/routerha/' + role.toLowerCase() + '.sh';
-	const field = settings.taboption('scripts', form.DummyValue, '_' + role, role);
+	const path = '/etc/routerha/' + role.toLowerCase() + '.sh';
+	const field = settings.taboption('scripts', form.TextValue, '_' + role, role);
+	field.monospace = true;
+	field.wrap = false;
+	// File contents must never enter UCI or be saved by a section's parse().
 	field.parse = async () => {};
 	field.load = async () => {
-		if (!L.hasViewPermission())
-			return null;
+		if (!L.hasViewPermission() || settings.map.readonly)
+			return { readonly: true };
 		try {
-			return await fs.read(hookPath);
+			return await fs.read(path);
 		}
 		catch (err) {
-			return err?.name === 'PermissionError' ? { denied: true } : null;
+			return { denied: err?.name === 'PermissionError' };
 		}
 	};
-	let editor, original;
-	const content = () => editor.getValue().replace(/\r\n?/g, '\n');
-	field.dirty = () => editor && content() !== original;
+	const render = field.renderWidget.bind(field);
 	field.renderWidget = (sid, index, script) => {
-		editor = null;
-		if (typeof script !== 'string')
-			return E('p', {}, [ E('code', {}, [ hookPath ]), ' · ', script?.denied
-				? _('Script access denied. If you just upgraded, sign out of LuCI and sign in again.')
-				: _('Could not read the script') ]);
-		original = script.replace(/\r\n?/g, '\n');
-		const rows = Math.min(16, Math.max(6, original.split('\n').length));
-		editor = new ui.Textarea(original, { monospace: true, rows, wrap: false });
-		const status = E('span', { 'role': 'status' });
-		const button = E('button', {
-			'type': 'button', 'class': 'btn cbi-button-action',
-			click: ui.createHandlerFn(null, async () => {
-				if (!L.hasViewPermission() || !field.dirty())
-					return;
-				const value = content();
-				try {
-					await fs.write(hookPath, value, 0o700);
-					original = value;
-					status.textContent = field.dirty() ? '' : _('Script saved');
-				}
-				catch (err) {
-					ui.addNotification(null, E('p', {}, [ _('Could not save the script'), ' · ', err.message ]));
-				}
-			})
-		}, [ _('Save script') ]);
-		return E('div', { style: 'display:grid;gap:.5em', input: () => { status.textContent = ''; } }, [
-			E('div', {}, [ description ]), editor.render(),
-			E('div', { style: 'display:flex;align-items:center;flex-wrap:wrap;gap:.5em' }, [
-				E('code', { style: 'margin-right:auto' }, [ hookPath ]), status, button
-			])
+		if (typeof script !== 'string') {
+			const message = script?.readonly ? _('Script contents are only available to administrators with write access.')
+				: script?.denied ? _('Script access denied. If you just upgraded, sign out of LuCI and sign in again.')
+				: _('Could not read the script');
+			return E('p', {}, [ E('code', {}, [ path ]), ' · ', message ]);
+		}
+		field.rows = Math.min(16, Math.max(6, script.split('\n').length));
+		return E('div', { style: 'display:grid;gap:.5em;min-width:0' }, [
+			E('div', {}, [ description ]), render(sid, index, script),
+			E('code', { style: 'justify-self:start' }, [ path ])
 		]);
 	};
-	return field;
+	return () => {
+		const original = field.cfgvalue('main');
+		const input = field.formvalue('main');
+		if (typeof original !== 'string' || typeof input !== 'string')
+			return null;
+		const value = input.replace(/\r\n?/g, '\n');
+		if (value === original.replace(/\r\n?/g, '\n'))
+			return null;
+		return { role, path, original, value, field };
+	};
+}
+
+// LuCI skips reordering a package when the same save includes a deletion.
+// After the first save, use the real UCI IDs of any newly created rows.
+async function saveConfig(table, service) {
+	const order = table.cfgsections().map(sid => service.formvalue(sid));
+	await uci.save();
+	if (order.length < 2 || new Set(order).size !== order.length)
+		return;
+	const rows = uci.sections('routerha', 'service');
+	if (rows.length === order.length && rows.every((row, i) => row.name === order[i]))
+		return;
+	const ids = new Map(rows.map(row => [row.name, row['.name']]));
+	if (rows.length !== order.length || order.some(name => !ids.has(name)))
+		throw new Error(_('The service list changed. Reset the form and check the selected services.'));
+	for (const name of order)
+		uci.move('routerha', ids.get(name), null);
+	await uci.save();
+}
+
+async function writeScripts(map, editors, saved) {
+	// Check both originals before overwriting either file.
+	const changes = editors.map(read => read()).filter(Boolean);
+	if (changes.length && (!L.hasViewPermission() || map.readonly))
+		throw new Error(_('Script access denied. If you just upgraded, sign out of LuCI and sign in again.'));
+	for (const { role, path, original } of changes) {
+		const current = await fs.read(path).catch(err => {
+			throw new Error(role + ' · ' + _('Could not read the script') + ' · ' + err.message);
+		});
+		if (current !== original)
+			throw new Error(role + ' · ' + _('The script has changed on the device. Copy your edits and reset the form to reload it.'));
+	}
+	for (const { role, path, value, field } of changes) {
+		try {
+			await fs.write(path, value, 0o700);
+		}
+		catch (err) {
+			throw new Error(role + ' · ' + _('Could not save the script') + ' · ' + err.message);
+		}
+		field.cfgvalue('main', value);
+		saved.push(role);
+	}
+}
+
+function bindActions(view, map, editors, table, service) {
+	// LuCI also calls map.save() for some table operations. Only a footer
+	// action may write root scripts. Save & Apply delegates to handleSave.
+	view.handleSave = async () => {
+		const saved = [], edits = [];
+		const page = map.root.closest('#view');
+		// Native parse() stages values before all fields have passed validation.
+		// Defer those mutations on this map only so a failed save cannot leak
+		// old values into a retry, especially if the user reverts a field.
+		map.data = Object.create(uci);
+		map.data.set = (pkg, sid, key, value) => {
+			if (uci.get(pkg, sid, key) !== value)
+				edits.push(() => uci.set(pkg, sid, key, value));
+		};
+		map.data.unset = (...args) => { edits.push(() => uci.unset(...args)); };
+		map.data.save = () => saveConfig(table, service);
+		page.inert = true;
+		try {
+			await map.save(async () => {
+				await writeScripts(map, editors, saved);
+				for (const commit of edits)
+					commit();
+			});
+			if (saved.length)
+				ui.addNotification(null, E('p', {}, [ _('Saved scripts'), ' · ', saved.join(', ') ]), 'info');
+			return saved.length;
+		}
+		catch (err) {
+			if (saved.length)
+				ui.addNotification(null, E('p', {}, [ _('These scripts were already written to disk'), ' · ', saved.join(', ') ]));
+			throw err;
+		}
+		finally {
+			map.data = uci;
+			page.inert = false;
+		}
+	};
+	view.handleSaveApply = async (ev, mode) => {
+		const wroteScripts = await view.handleSave();
+		// Avoid LuCI's "no changes" dialog for a file-only save. Pending
+		// changes anywhere in LuCI still use its normal apply/rollback flow.
+		if (wroteScripts && !Object.keys(await uci.changes()).length)
+			return;
+		// Only the explicit "Apply unchecked" entry may bypass confirmation.
+		return ui.changes.apply(String(mode) !== '1');
+	};
+	// Discard local row additions, removals, ordering and any UCI edits
+	// left by a failed validation. Keep changes previously saved in LuCI.
+	map.reset = async () => {
+		uci.unload('routerha');
+		return map.render();
+	};
+}
+
+// TableSection normally saves the entire map when adding/removing a row.
+// Only redraw the service list and retain the live widgets for existing rows.
+function editServices(table) {
+	const redraw = async ev => {
+		const section = ev.currentTarget.closest('.cbi-tblsection');
+		const next = await table.render();
+		for (const row of section.querySelectorAll('tr[data-sid]')) {
+			const replacement = next.querySelector('#' + row.id);
+			replacement?.replaceWith(row);
+		}
+		section.replaceWith(next);
+		table.map.checkDepends();
+	};
+	table.handleAdd = async ev => {
+		const sid = uci.add('routerha', 'service');
+		await redraw(ev);
+		table.map.findElement('id', 'cbi-routerha-' + sid)?.querySelector('select, input')?.focus();
+	};
+	table.handleRemove = (sid, ev) => {
+		uci.remove('routerha', sid);
+		return redraw(ev);
+	};
 }
 
 function interfaceList(section, base, networks, protection) {
@@ -97,14 +211,14 @@ function interfaceList(section, base, networks, protection) {
 		if (name === link)
 			return _('Management and heartbeat interface');
 		if (!protection?.[link])
-			return _('RouterHA check unavailable');
+			return L.hasViewPermission() ? _('RouterHA check unavailable') : '';
 		return protection[link][name] ? _('Protected dependency or shared device') : '';
 	};
 	function refresh(link) {
 		for (const row of rows || []) {
 			const why = reason(row.name, link);
 			// An old selection may have become protected. Allow removing it once.
-			row.box.disabled = !L.hasViewPermission() || !protection?.[link] || (!!why && !row.box.checked);
+			row.box.disabled = !!section.map.readonly || !L.hasViewPermission() || !protection?.[link] || (!!why && !row.box.checked);
 			row.note.textContent = why && !row.box.disabled ? why + ' · ' + _('Uncheck to remove') : why;
 			row.label.style.opacity = why || row.box.disabled ? '0.6' : '';
 		}
@@ -143,9 +257,9 @@ function interfaceList(section, base, networks, protection) {
 			return;
 		const after = field.formvalue();
 		if (after.length)
-			uci.set('routerha', sid, 'network', after);
+			section.map.data.set('routerha', sid, 'network', after);
 		else
-			uci.unset('routerha', sid, 'network');
+			section.map.data.unset('routerha', sid, 'network');
 	};
 	return field;
 }
@@ -156,7 +270,7 @@ function diagnostics(report) {
 		lines.push(E('p', { 'class': 'alert-message error' }, [ error ]));
 	for (const warning of report?.warnings || [])
 		lines.push(E('p', { 'class': 'alert-message warning' }, [ warning ]));
-	return E('div', {}, lines);
+	return E('div', {}, lines.length ? [ E('strong', {}, [ _('Checks for the applied configuration') ]), ...lines ] : []);
 }
 
 function fragment(section, id, title) {
@@ -174,6 +288,13 @@ function required(section, type, key, label, description) {
 	const option = section.option(type, key, label, description);
 	option.rmempty = false;
 	return option;
+}
+
+// LuCI's range() also accepts decimals. The daemon requires canonical integers.
+function integer(field, initial, min, max) {
+	field.default = initial;
+	field.datatype = 'range(' + min + ',' + max + ')';
+	field.validate = (sid, value) => /^(0|[1-9]\d*)$/.test(value) || _('Enter a whole number without leading zeros.');
 }
 
 function detail(field, flag) {
@@ -196,11 +317,11 @@ return view.extend({
 	async load() {
 		const [report, services] = await Promise.all([
 			L.hasViewPermission() ? L.resolveDefault(check(), { warnings: [ _('RouterHA check unavailable') ] }) : null,
-			L.resolveDefault(listServices(), {}),
+			L.resolveDefault(listServices(), null),
 			uci.load('routerha'),
 			uci.load('network')
 		]);
-		return { report, services };
+		return { report, services: services && Object.keys(services).length ? services : null };
 	},
 
 	async render({ report, services }) {
@@ -231,7 +352,6 @@ return view.extend({
 			const flag = required(group, form.Flag, option, label, description);
 			flag.default = '0';
 			toggles[key] = flag;
-			flag.onchange = () => { checks.hidden = true; };
 			return group;
 		}
 
@@ -240,13 +360,13 @@ return view.extend({
 		}
 
 		const main = tab('cluster', _('Cluster settings'), 'enabled', _('Enable RouterHA'),
-			_('Nodes with the same cluster ID elect one master, even when no actions are enabled. Use a separate cluster ID for tests.'));
+			_('This node starts as BACKUP and can be elected MASTER even if all other modules are off.'));
 		const base = required(main, form.ListValue, 'interface', _('Management and heartbeat interface'),
-			_('Use a unique management IPv4 address on each node. Enabled modules apply their BACKUP actions at startup.'));
+			_('Use a unique IPv4 address on each node in the same broadcast domain.'));
 		addNetworks(base, uci.get('routerha', 'main', 'interface'));
 
 		const cluster = main.option(form.Value, 'cluster_id', _('Cluster ID'),
-			_('Copy the same 16 lowercase hexadecimal digits to every node.'));
+			_('Use the same 16 lowercase hexadecimal digits on all nodes. Generate a separate ID for testing.'));
 		cluster.validate = (sid, value) => !value || /^[0-9a-f]{16}$/.test(value) || _('Invalid cluster ID');
 		const generate = () => {
 			const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -259,40 +379,49 @@ return view.extend({
 			E('button', { type: 'button', 'class': 'btn', disabled: map.readonly || null, click: generate },
 				[ _('Generate a new cluster ID') ])
 		]);
-		const priority = required(main, form.Value, 'priority', _('Priority'), _('Higher values take precedence.'));
-		priority.datatype = 'range(1,254)';
-		priority.default = '100';
-		required(main, form.Flag, 'preempt', _('Preemption'));
+		const priority = required(main, form.Value, 'priority', _('Priority'), _('Use 1 to 254. Higher values win, with the higher management IPv4 address breaking ties.'));
+		integer(priority, '100', 1, 254);
+		required(main, form.Flag, 'preempt', _('Preemption'),
+			_('Take over from a lower-priority master. Failover still works when preemption is off.'));
 		const delay = required(main, form.Value, 'preempt_delay', _('Preemption delay (seconds)'));
-		delay.default = '10';
-		delay.datatype = 'range(0,3600)';
+		integer(delay, '10', 0, 3600);
 		detail(delay, 'preempt');
 
 		tab('gateway', _('Shared gateway'), 'gateway', _('Enable shared gateway'),
-			_('Disable DHCP and RA on the management interface before enabling the shared gateway.'));
+			_('Disable DHCPv4, DHCPv6, RA and NDP proxy on the management interface first.'));
 		const gateway = content('gateway', 'gateway', form.NamedSection, 'gateway', 'gateway');
 		const mac = gateway.option(form.Value, 'macaddr', _('Shared MAC address'),
-			_('Use the same shared MAC and gateway addresses on every node.'));
+			_('Use the same unicast MAC on all nodes, distinct from their management MAC addresses.'));
 		mac.placeholder = '02:00:00:00:01:01';
 		mac.datatype = 'macaddr';
 		mac.validate = (sid, v) => !v || (!(parseInt(v, 16) & 1) && v !== '00:00:00:00:00:00') || _('Enter a unicast MAC address');
 		const metric = required(gateway, form.Value, 'metric', _('Route metric'));
-		metric.default = '10';
-		metric.datatype = 'range(0,65535)';
+		integer(metric, '10', 0, 65535);
 
 		// Group controls by protocol while keeping the addresses in the gateway UCI section.
 		const section4 = content('gateway', 'ipv4', form.NamedSection, 'ipv4', 'dhcp', 'IPv4');
 		const ip = section4.option(form.Value, 'ipaddr', _('Shared IPv4 address / prefix'),
-			_('Use an address in the management subnet with the same prefix length.'));
+			_('Use the same gateway on every node, in the management subnet with the same prefix length.'));
 		ip.ucisection = 'gateway';
 		ip.placeholder = '192.0.2.1/24';
 		ip.datatype = 'cidr4';
+		ip.validate = sid => {
+			const value = ip.formvalue(sid);
+			if (!value)
+				return true;
+			const [addr, bits] = value.split('/');
+			const bytes = addr.split('.').map(Number);
+			const size = 2 ** (32 - Number(bits));
+			const host = bytes.reduce((n, b) => n * 256 + b, 0) % size;
+			return (/^([1-9]|[12]\d|30)$/.test(bits) && bytes[0] > 0 && bytes[0] !== 127 &&
+				bytes[0] < 224 && host > 0 && host < size - 1) || _('Enter a usable IPv4 host address with a prefix length of 1 to 30.');
+		};
 		const ipv4 = required(section4, form.Flag, 'enabled', _('Enable DHCPv4 on the shared gateway'));
 		const v4 = fragment(section4, 'ipv4', _('DHCPv4 options'));
 		detail(v4, 'enabled');
 
 		const section6 = content('gateway', 'ipv6', form.NamedSection, 'ipv6', 'dhcp', 'IPv6');
-		const ipv6 = required(section6, form.Flag, 'ipv6', _('Enable shared IPv6 and RA settings'));
+		const ipv6 = required(section6, form.Flag, 'ipv6', _('Enable shared IPv6'));
 		ipv6.ucisection = 'gateway';
 		const ip6 = section6.option(form.Value, 'ip6addr', _('Static IPv6 ULA / prefix'));
 		ip6.ucisection = 'gateway';
@@ -317,15 +446,30 @@ return view.extend({
 
 		tab('services', _('Service control'), 'services', _('Enable service control'));
 		const table = content('services', 'services', form.TableSection, 'service', null,
-			_('Services run in the order shown. Unlisted services are left alone.'));
-		table.anonymous = table.addremove = table.sortable = true;
-		const service = required(table, form.Value, 'name', _('Service'));
-		for (const name of Object.keys(services).filter(selectable).sort())
-			service.value(name);
-		service.validate = (sid, value) => selectable(value) || _('Invalid or protected service');
+			_('Actions run from top to bottom. Drag to reorder. Unlisted services are left alone.'));
+		table.anonymous = table.addremove = true;
+		table.sortable = !!L.hasViewPermission();
+		table.addbtntitle = _('Add service');
+		table.renderSectionPlaceholder = () => E('em', {}, [ _('No services selected.') ]);
+		editServices(table);
+		// Never default a new row or a removed package to the first installed service.
+		const service = required(table, services ? form.ListValue : form.Value, 'name', _('Service'));
+		if (services) {
+			service.value('', _('Select a service'));
+			for (const name of Object.keys(services).filter(selectable).sort())
+				service.value(name);
+			const saved = new Set(table.cfgsections().map(sid => uci.get('routerha', sid, 'name')));
+			for (const name of saved)
+				if (validName(name) && (!selectable(name) || !Object.hasOwn(services, name)))
+					service.value(name, name + ' (' + _('Unavailable') + ')');
+		}
+		else
+			table.description = _('The service list is unavailable. Enter the exact service name or reload the page.');
+		const available = name => selectable(name) && (!services || Object.hasOwn(services, name));
+		service.validate = (sid, value) => available(value) || _('Service unavailable or protected');
 		validateOnUse(service, () => enabled('services'));
 		for (const key of [ 'master', 'backup' ]) {
-			const action = required(table, form.ListValue, key, key.toUpperCase());
+			const action = required(table, form.ListValue, key, key === 'master' ? _('On MASTER') : _('On BACKUP'));
 			action.default = 'none';
 			action.value('none', _('No action'));
 			action.value('start', _('Start'));
@@ -337,14 +481,15 @@ return view.extend({
 		}
 
 		tab('scripts', _('Advanced scripts'), 'scripts', _('Enable role scripts'),
-			_('Scripts run as root with a 15-second timeout, even if service control is off. Saving a script or running a health check does not execute it.'));
+			_('Each script runs as root for up to 15 seconds, independently of service control. Saving writes the files immediately without running them. UCI rollback does not restore scripts.'));
 		const scripts = [
 			scriptEditor(settings, 'MASTER',
-				_('On promotion, RouterHA handles the shared gateway and managed interfaces, runs this script, then performs the MASTER service actions.')),
+				_('On promotion, this script runs after gateway and interface actions and before MASTER service actions.')),
 			scriptEditor(settings, 'BACKUP',
-				_('On demotion, RouterHA runs this script first, then performs the BACKUP service actions and releases the managed interfaces and shared gateway. Startup and normal shutdown also follow this sequence.'))
+				_('On demotion, this script runs first, before BACKUP service actions and network teardown. Startup and normal shutdown use the same sequence.'))
 		];
 
+		bindActions(this, map, scripts, table, service);
 		const parse = map.parse.bind(map);
 		map.parse = async () => {
 			if (enabled('cluster') && !cluster.formvalue('main'))
@@ -353,13 +498,13 @@ return view.extend({
 				throw new TypeError(_('Choose an existing management and heartbeat interface.'));
 			if (enabled('interfaces') || interfaces.changed())
 				interfaces.checkSelection(base.formvalue('main'));
-			if (scripts.some(field => field.dirty()))
-				throw new TypeError(_('Save the script separately before saving the configuration.'));
 			const serviceIds = table.cfgsections();
-			if (enabled('services') || serviceIds.some(sid => changed(service, sid))) {
-				const names = serviceIds.map(sid => service.formvalue(sid)).filter(Boolean);
-				if (!names.every(selectable))
-					throw new TypeError(_('Invalid or protected service'));
+			if (enabled('services') || serviceIds.some(sid => !service.cfgvalue(sid) || changed(service, sid))) {
+				const names = serviceIds.map(sid => service.formvalue(sid));
+				if (names.some(name => !name))
+					throw new TypeError(_('Choose a service or delete the empty row.'));
+				if (!names.every(available))
+					throw new TypeError(_('Service unavailable or protected'));
 				if (new Set(names).size !== names.length)
 					throw new TypeError(_('Select each service only once.'));
 			}
@@ -372,14 +517,14 @@ return view.extend({
 				throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
 			const options4 = use4 && (enabled('gateway') || changed(v4, 'ipv4')) ? dhcp.parse(v4.formvalue('ipv4'), 'IPv4') : null;
 			const options6 = use6 && (enabled('gateway') || changed(v6, 'ipv6')) ? dhcp.parse(v6.formvalue('ipv6'), 'IPv6') : null;
-			if (enabled('gateway') && use4 && use6 && Object.keys(options4).some(key => key in options6))
-				throw new TypeError(_('An option cannot be set in both DHCP editors at once.'));
+			if (enabled('gateway'))
+				dhcp.check(options4, options6, ip.formvalue('ipv4'));
 
 			await parse();
 			if (options4)
-				dhcp.update(uci, 'ipv4', options4);
+				dhcp.update(map.data, 'ipv4', options4);
 			if (options6)
-				dhcp.update(uci, 'ipv6', options6);
+				dhcp.update(map.data, 'ipv6', options6);
 		};
 
 		return E('div', {}, [ E('style', {}, [ layout ]), await map.render() ]);

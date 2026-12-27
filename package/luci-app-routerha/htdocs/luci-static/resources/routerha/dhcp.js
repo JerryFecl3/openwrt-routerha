@@ -23,6 +23,13 @@ function parse(source, family) {
 		    (family === 'IPv4' && /^(ra(_.*)?|dhcpv6|ndp)$/.test(key)))
 			throw error;
 
+		if (['ra', 'dhcpv6', 'ndp'].includes(key) &&
+		    (kind !== 'option' || !['disabled', 'server', 'relay', 'hybrid'].includes(value)))
+			throw new TypeError(family + ' · ' + key + ' · ' + _('Use option with disabled, server, relay or hybrid.'));
+		if (['start', 'limit'].includes(key) &&
+		    (kind !== 'option' || !/^[1-9]\d*$/.test(value) || Number(value) > 2147483647))
+			throw new TypeError(family + ' · ' + key + ' · ' + _('Use option with a positive integer.'));
+
 		if (kind === 'option' && !(key in result))
 			result[key] = value;
 		else if (kind === 'list' && (!(key in result) || Array.isArray(result[key])))
@@ -39,6 +46,21 @@ function options(data) {
 
 return baseclass.extend({
 	parse,
+
+	check(ipv4, ipv6, address) {
+		if (ipv4 && ipv6) {
+			const duplicate = Object.keys(ipv4).find(key => key in ipv6);
+			if (duplicate)
+				throw new TypeError(_('An option cannot be set in both DHCP editors at once.') + ' · ' + duplicate);
+		}
+		if (ipv4) {
+			const bits = Number(address.split('/')[1]);
+			const start = Number(ipv4.start ?? ipv6?.start ?? 100);
+			const limit = Number(ipv4.limit ?? ipv6?.limit ?? 150);
+			if (bits >= 1 && bits <= 30 && start + limit >= 2 ** (32 - bits))
+				throw new TypeError(_('The DHCPv4 pool exceeds the subnet. Check start and limit.'));
+		}
+	},
 
 	format(data) {
 		const lines = [];

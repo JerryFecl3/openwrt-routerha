@@ -160,3 +160,23 @@ test('overview reuses its panel, skips collapsed polls and updates all members e
 	await ctx.polls[0]();
 	assert.match(JSON.stringify(panel), /#41/);
 });
+
+test('idle transitions omit inactive timers and the local marker belongs to the hostname', async () => {
+	const ctx = setup();
+	ctx.data = { ...snapshot, execution: { last_result: 'MASTER OK' },
+		resources: [{ name: 'wan', state: 'PENDING' }, { name: 'iptv', state: 'DISABLED' }] };
+	const panel = ctx.page.render(await ctx.page.load());
+	const detail = JSON.stringify(panel);
+	assert.match(detail, /Local · Local node/);
+	assert.match(detail, /Starting/);
+	assert.match(detail, /Disabled/);
+	assert.doesNotMatch(detail, /Action in progress|Pending action|Protection time remaining|Preemption delay remaining/);
+	ctx.data = { ...snapshot, preempt_remaining_ms: 4500, execution: { current: 'REPAIR' } };
+	await ctx.polls[0]();
+	assert.match(JSON.stringify(panel), /Repairing network configuration/);
+	assert.match(JSON.stringify(panel), /4.5 s/);
+	ctx.data = { ...snapshot, local: { ...local, role: 'MASTER' }, master_ip: peer.ip };
+	await ctx.polls[0]();
+	assert.match(JSON.stringify(panel), /Highest-ranked master/);
+	assert.doesNotMatch(JSON.stringify(panel), /4.5 s/);
+});

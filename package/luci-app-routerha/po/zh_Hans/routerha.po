@@ -88,10 +88,10 @@ msgid "Local node"
 msgstr "本机"
 
 msgid "Local transitions"
-msgstr "本机切换进度"
+msgstr "本机执行状态"
 
 msgid "Preemption delay remaining"
-msgstr "抢占延迟剩余时间"
+msgstr "抢占倒计时"
 
 msgid "Pending action"
 msgstr "待执行动作"
@@ -115,16 +115,13 @@ msgid "Diagnostics"
 msgstr "诊断信息"
 
 msgid "Invalid or reserved DHCP option on line"
-msgstr "无效或保留的 DHCP 配置项，行号"
+msgstr "DHCP 配置行无效或使用了保留项，行号"
 
 msgid "Could not read the script"
-msgstr "无法读取补充脚本"
+msgstr "无法读取脚本"
 
 msgid "Could not save the script"
-msgstr "无法保存补充脚本"
-
-msgid "Save script"
-msgstr "保存脚本"
+msgstr "无法写入脚本"
 
 msgid "RouterHA check unavailable"
 msgstr "暂时无法检查 RouterHA 运行条件"
@@ -141,17 +138,17 @@ msgstr "管理与心跳接口"
 msgid "Cluster ID"
 msgstr "集群标识"
 
-msgid "Copy the same 16 lowercase hexadecimal digits to every node."
-msgstr "同一集群使用相同的 16 位十六进制标识，字母用小写。"
+msgid "Use the same 16 lowercase hexadecimal digits on all nodes. Generate a separate ID for testing."
+msgstr "同一集群共用 16 位小写十六进制标识。测试集群请单独生成。"
 
 msgid "Invalid cluster ID"
-msgstr "集群标识格式错误"
+msgstr "集群标识须为 16 位十六进制字符，字母用小写。"
 
 msgid "Generate a new cluster ID"
 msgstr "随机生成"
 
-msgid "Higher values take precedence."
-msgstr "数值越大，优先级越高。"
+msgid "Use 1 to 254. Higher values win, with the higher management IPv4 address breaking ties."
+msgstr "取值 1～254，数值大的优先。优先级相同时，管理 IPv4 地址较大的优先。"
 
 msgid "Preemption delay (seconds)"
 msgstr "抢占延迟（秒）"
@@ -159,8 +156,8 @@ msgstr "抢占延迟（秒）"
 msgid "Shared gateway"
 msgstr "共享网关"
 
-msgid "Use the same shared MAC and gateway addresses on every node."
-msgstr "各节点的共享 MAC 和网关地址需一致。"
+msgid "Use the same unicast MAC on all nodes, distinct from their management MAC addresses."
+msgstr "各节点共用一个单播 MAC 地址，须与各节点的管理接口 MAC 地址不同。"
 
 msgid "Shared IPv4 address / prefix"
 msgstr "共享 IPv4 地址 / 前缀"
@@ -172,16 +169,16 @@ msgid "Enter a unicast MAC address"
 msgstr "请输入单播 MAC 地址"
 
 msgid "Route metric"
-msgstr "路由 Metric"
+msgstr "共享接口 Metric"
 
-msgid "Enable shared IPv6 and RA settings"
-msgstr "启用共享 IPv6 和 RA"
+msgid "Enable shared IPv6"
+msgstr "启用共享 IPv6"
 
 msgid "Static IPv6 ULA / prefix"
 msgstr "静态 ULA 地址 / 前缀"
 
 msgid "Enter one UCI option or list per line. Do not include a config section."
-msgstr "每行填写一条 UCI option 或 list，无需填写 config 段。"
+msgstr "每行填写一条 UCI option 或 list，请勿填写 config 段。"
 
 msgid "Enable DHCPv4 on the shared gateway"
 msgstr "启用 DHCPv4"
@@ -198,14 +195,14 @@ msgstr "受控接口"
 msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved."
 msgstr "切主时启用，切备时禁用。保留各接口原有的 auto 设置。"
 
-msgid "Services run in the order shown. Unlisted services are left alone."
-msgstr "按列表顺序执行服务动作。未列出的服务保持原样。"
+msgid "Actions run from top to bottom. Drag to reorder. Unlisted services are left alone."
+msgstr "服务动作从上到下依次执行，可拖动调整顺序。未列出的服务保持原样。"
 
 msgid "Service"
 msgstr "服务名称"
 
-msgid "Invalid or protected service"
-msgstr "服务名称无效或该服务受保护"
+msgid "Service unavailable or protected"
+msgstr "服务不存在或受保护，请重新选择。"
 
 msgid "No action"
 msgstr "不操作"
@@ -220,22 +217,22 @@ msgid "Restart"
 msgstr "重启"
 
 msgid "Enable and start"
-msgstr "启用自启并启动"
+msgstr "设为开机自启并启动"
 
 msgid "Enable and restart"
-msgstr "启用自启并重启"
+msgstr "设为开机自启并重启"
 
 msgid "Disable and stop"
-msgstr "禁用自启并停止"
+msgstr "取消开机自启并停止"
 
 msgid "Set the cluster ID before enabling RouterHA."
-msgstr "启用 RouterHA 前请设置集群标识。"
+msgstr "启用 RouterHA 前请填写或生成集群标识。"
 
 msgid "Choose an existing management and heartbeat interface."
 msgstr "请选择已有的管理与心跳接口。"
 
 msgid "A static ULA with prefix is required for shared IPv6."
-msgstr "启用共享 IPv6 时须填写静态 ULA 地址和前缀长度。"
+msgstr "请填写静态 ULA 地址和前缀长度，例如 fd42:100::1/64。"
 
 msgid "Select each service only once."
 msgstr "每个服务只能选择一次。"
@@ -247,46 +244,40 @@ msgid "Uncheck to remove"
 msgstr "仅可取消勾选"
 
 msgid "Protected dependency or shared device"
-msgstr "受保护的依赖或共用设备"
+msgstr "管理接口的依赖或共用设备"
 
 msgid "Deselect the protected or unavailable interface"
 msgstr "请取消勾选受保护或不可用的接口"
 
-msgid "Script saved"
-msgstr "脚本已保存"
-
-msgid "Save the script separately before saving the configuration."
-msgstr "请先单独保存补充脚本，再保存配置。"
-
 msgid "Manage RouterHA and its role scripts"
 msgstr "管理 RouterHA 和主备脚本"
 
-msgid "Scripts run as root with a 15-second timeout, even if service control is off. Saving a script or running a health check does not execute it."
-msgstr "以 root 身份运行，限时 15 秒，独立于服务控制。保存和巡检不会执行脚本。"
+msgid "Each script runs as root for up to 15 seconds, independently of service control. Saving writes the files immediately without running them. UCI rollback does not restore scripts."
+msgstr "脚本独立于服务控制，以 root 运行，限时 15 秒。保存会写入文件，不会执行脚本，UCI 回滚不恢复脚本。"
 
-msgid "On promotion, RouterHA handles the shared gateway and managed interfaces, runs this script, then performs the MASTER service actions."
-msgstr "切主时，处理完共享网关和受控接口后运行此脚本，再执行服务动作。"
+msgid "On promotion, this script runs after gateway and interface actions and before MASTER service actions."
+msgstr "切主时，先处理共享网关和受控接口，再运行此脚本，最后执行服务动作。"
 
-msgid "On demotion, RouterHA runs this script first, then performs the BACKUP service actions and releases the managed interfaces and shared gateway. Startup and normal shutdown also follow this sequence."
-msgstr "切备时，先运行此脚本，再执行服务动作，最后关闭接口并释放网关。启动和正常停止时也按切备处理。"
+msgid "On demotion, this script runs first, before BACKUP service actions and network teardown. Startup and normal shutdown use the same sequence."
+msgstr "切备时，先运行此脚本，再执行服务动作，最后关闭受控接口并释放共享网关。启动和正常停止时也按此顺序执行。"
 
 msgid "Cluster settings"
 msgstr "集群设置"
 
-msgid "Nodes with the same cluster ID elect one master, even when no actions are enabled. Use a separate cluster ID for tests."
-msgstr "同一集群内，未启用业务的节点也能当选主机。测试请使用独立集群标识。"
+msgid "This node starts as BACKUP and can be elected MASTER even if all other modules are off."
+msgstr "启动时先进入 BACKUP。即使未启用任何业务模块，本机也能当选 MASTER。"
 
-msgid "Use a unique management IPv4 address on each node. Enabled modules apply their BACKUP actions at startup."
-msgstr "每个节点使用独立的管理 IPv4 地址。启动时先执行切备动作。"
+msgid "Use a unique IPv4 address on each node in the same broadcast domain."
+msgstr "各节点须在同一广播域内，管理 IPv4 地址不能重复。"
 
 msgid "Enable shared gateway"
 msgstr "启用共享网关"
 
-msgid "Disable DHCP and RA on the management interface before enabling the shared gateway."
-msgstr "启用共享网关前，请关闭管理接口的 DHCP 和 RA。"
+msgid "Disable DHCPv4, DHCPv6, RA and NDP proxy on the management interface first."
+msgstr "请先关闭管理接口上的 DHCPv4、DHCPv6、RA 和 NDP 代理。"
 
-msgid "Use an address in the management subnet with the same prefix length."
-msgstr "与管理地址同网段、前缀长度相同，且地址不能重复。"
+msgid "Use the same gateway on every node, in the management subnet with the same prefix length."
+msgstr "各节点填写相同的网关地址。须与管理地址同网段、前缀长度相同，且地址不能重复。"
 
 msgid "Script access denied. If you just upgraded, sign out of LuCI and sign in again."
 msgstr "当前会话无权访问脚本。若刚完成升级，请退出 LuCI 后重新登录。"
@@ -314,3 +305,72 @@ msgstr "启用共享网关前，请填写共享 IPv4 地址和共享 MAC。"
 
 msgid "Enabled modules"
 msgstr "已启用的业务模块"
+
+msgid "Script contents are only available to administrators with write access."
+msgstr "仅有配置写入权限的管理员可以查看脚本内容。"
+
+msgid "The script has changed on the device. Copy your edits and reset the form to reload it."
+msgstr "设备上的脚本已有改动。请先复制草稿，再点击“重置”重新读取。"
+
+msgid "These scripts were already written to disk"
+msgstr "已写入设备的脚本"
+
+msgid "Checks for the applied configuration"
+msgstr "当前生效配置的检查结果"
+
+msgid "Take over from a lower-priority master. Failover still works when preemption is off."
+msgstr "允许本机主动接替优先级较低的主节点。关闭后，主节点离线时仍可接管。"
+
+msgid "Enter a whole number without leading zeros."
+msgstr "请输入整数，数字前不要补零。"
+
+msgid "Enter a usable IPv4 host address with a prefix length of 1 to 30."
+msgstr "请填写可用的 IPv4 主机地址，前缀长度为 1～30。"
+
+msgid "Use option with disabled, server, relay or hybrid."
+msgstr "请用 option 指定 disabled、server、relay 或 hybrid。"
+
+msgid "Use option with a positive integer."
+msgstr "请用 option 指定正整数。"
+
+msgid "The DHCPv4 pool exceeds the subnet. Check start and limit."
+msgstr "DHCPv4 地址池超出子网范围，请检查 start 和 limit。"
+
+msgid "Add service"
+msgstr "添加服务"
+
+msgid "No services selected."
+msgstr "尚未选择服务。"
+
+msgid "Select a service"
+msgstr "请选择服务"
+
+msgid "On MASTER"
+msgstr "切主时"
+
+msgid "On BACKUP"
+msgstr "切备时"
+
+msgid "The service list is unavailable. Enter the exact service name or reload the page."
+msgstr "无法读取服务列表，请填写准确的服务名称或刷新页面。"
+
+msgid "Choose a service or delete the empty row."
+msgstr "请选择服务或删除空行。"
+
+msgid "No completed transitions yet"
+msgstr "尚未完成首次切换"
+
+msgid "Repairing network configuration"
+msgstr "修复网络配置"
+
+msgid "Starting"
+msgstr "启动中"
+
+msgid "Highest-ranked master"
+msgstr "排名最高的主节点"
+
+msgid "The service list changed. Reset the form and check the selected services."
+msgstr "服务列表已有变化。请重置表单后核对所选服务。"
+
+msgid "Saved scripts"
+msgstr "已保存脚本"

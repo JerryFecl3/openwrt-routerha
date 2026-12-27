@@ -12,7 +12,7 @@ function duration(ms) {
 
 function table(headings, rows) {
 	// Always use child arrays. Peer names and diagnostics must remain text.
-	return E('table', { 'class': 'table' }, [
+	return E('table', { 'class': 'table', style: 'overflow-wrap:anywhere' }, [
 		...(headings.length ? [ E('tr', { 'class': 'tr table-titles' },
 			headings.map(h => E('th', { 'class': 'th' }, [ h ]))) ] : []),
 		...rows.map(row => E('tr', { 'class': 'tr' }, row.map((value, i) =>
@@ -36,10 +36,33 @@ function members(data) {
 	return table([
 		_('Hostname'), _('Management IPv4'), _('Role'), _('Priority'), _('Preemption'), _('Last heartbeat')
 	], [data.local, ...data.peers].map((n, i) => [
-		n.hostname, n.ip, roleLabel(n.role), n.priority,
+		i === 0 ? [n.hostname, _('Local node')].filter(Boolean).join(' · ') : n.hostname || '—',
+		n.ip, roleLabel(n.role), n.priority,
 		n.preempt === true ? _('Enabled') : n.preempt === false ? _('Disabled') : null,
-		i === 0 ? _('Local node') : duration(n.last_seen_ms) + (Number.isInteger(n.seq) ? ' · #' + n.seq : '')
+		i === 0 ? null : duration(n.last_seen_ms) + (Number.isInteger(n.seq) ? ' · #' + n.seq : '')
 	]));
+}
+
+function progress(exec) {
+	const rows = [];
+	if (exec.current)
+		rows.push([ _('Action in progress'), exec.current === 'REPAIR' ? _('Repairing network configuration') : exec.current ]);
+	if (exec.protection_remaining_ms > 0)
+		rows.push([ _('Protection time remaining'), duration(exec.protection_remaining_ms) ]);
+	if (exec.pending)
+		rows.push([ _('Pending action'), exec.pending ]);
+	rows.push([ _('Last result'), exec.last_result || _('No completed transitions yet') ]);
+	return table([], rows);
+}
+
+function resourceState(state) {
+	switch (state) {
+	case 'UP': return _('Up');
+	case 'DOWN': return _('Down');
+	case 'PENDING': return _('Starting');
+	case 'DISABLED': return _('Disabled');
+	default: return _('Unknown');
+	}
 }
 
 function summary(data, compact) {
@@ -59,12 +82,14 @@ function summary(data, compact) {
 			const actions = Object.keys(labels).filter(k => data.modules?.[k]).map(k => labels[k]);
 			const rows = [
 				[ _('Local role'), roleLabel(data.local.role) ],
-				[ _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
+				[ masters.length > 1 ? _('Highest-ranked master') : _('Current master'),
+					masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
 				[ _('Visible nodes'), nodes.length ],
-				[ _('Preemption delay remaining'), duration(data.preempt_remaining_ms) ],
 				[ _('Enabled modules'), actions.join(' · ') || _('None') ]
 			];
 
+			if (Number.isFinite(data.preempt_remaining_ms))
+				rows.push([ _('Preemption delay remaining'), duration(data.preempt_remaining_ms) ]);
 			if (gateway)
 				rows.push([ _('Shared gateway on this node'), gateway?.ipaddr ?
 					gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]);
@@ -130,19 +155,13 @@ return baseclass.extend({
 		if (data?.state === 'running') {
 			blocks.push(section(_('Cluster members'), members(data)));
 
-			const exec = data.execution;
-			if (exec)
-				blocks.push(section(_('Local transitions'), table([], [
-					[ _('Action in progress'), exec.current ],
-					[ _('Pending action'), exec.pending ],
-					[ _('Protection time remaining'), duration(exec.protection_remaining_ms) ],
-					[ _('Last result'), exec.last_result ]
-				])));
+			if (data.execution)
+				blocks.push(section(_('Local transitions'), progress(data.execution)));
 		}
 
 		if (Array.isArray(data?.resources) && data.resources.length)
 			blocks.push(section(_('Local resources'), table([ _('Resource'), _('Observed state') ],
-				data.resources.map(r => [ r?.name, r?.state ]))));
+				data.resources.map(r => [ r?.name, resourceState(r?.state) ]))));
 
 		if (data?.alerts?.length)
 			blocks.push(section(_('Diagnostics'), E('ul', {}, data.alerts.map(a => E('li', {}, [ a ])))));

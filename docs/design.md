@@ -12,7 +12,7 @@
 | 理解主备判定、并发保护与切换顺序 | 3～4 |
 | 配置网关、IPv6、服务与脚本 | 5～7 |
 | 查看 LuCI 状态入口、故障处理、升级和卸载 | 8～9 |
-| 确定开发前的决策和验收范围 | 10～11 |
+| 核对实现参数和验收范围 | 10～11 |
 
 本文示例地址、接口名及服务清单仅用于说明。
 
@@ -78,7 +78,7 @@ RouterHA 的服务名、UCI 配置名、ubus 对象和日志标识统一使用 `
 
 两种角色都持久化接口启用状态。将同一轮的变更批量提交到 `network`，仅在必要时应用配置。区分接口已启用、协议正在连接和实际可用，避免把 PPPoE 拨号或 DHCP 等待当成失败反复拉起。
 
-**不强制修改 `auto`。** 对原有接口永远保留用户选择，包括未设置的情况。共享接口首次创建时建议默认 `auto=0`，后续修复及重建保留用户选择。未设置通常相当于 `auto=1`。原主断电后再次开机，持久化的启用配置可能在 HA 启动前带起业务，造成短暂的 IP、MAC 或拨号冲突。对此只提示建议。
+**不强制修改 `auto`。** 对原有接口永远保留用户选择，包括未设置的情况。共享接口首次创建时默认 `auto=0`，后续修复及重建保留用户选择。未设置通常相当于 `auto=1`。原主断电后再次开机，持久化的启用配置可能在 HA 启动前带起业务，造成短暂的 IP、MAC 或拨号冲突。对此只提示建议。
 
 选择 `auto=0` 可避免 netifd 初始自动拉起接口。完整重启网络服务也可能使其保持关闭。HA 不通过巡检反复启动用户手动关闭的原有接口。HA 自身重启按第 3.2 节处理，网络服务重启后的恢复细节见第 10 节。
 
@@ -316,7 +316,7 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 |---|---|
 | 状态 → 概览（首页） | 在 `admin/status/overview` 增加可折叠的 RouterHA 专属区域。显示本机角色、当前主节点、可见节点数、本机共享网关、切换动作和主要告警，提供详情链接 |
 | 状态 → RouterHA | 在 `admin/status/routerha` 提供独立只读页面。展开集群成员表、抢占计时、本机执行进度、实际资源状态与完整告警 |
-| 服务 → RouterHA | 在 `admin/services/routerha` 编辑配置、检查运行条件，显示问题的影响、建议及适用的原生设置入口 |
+| 服务 → RouterHA | 在 `admin/services/routerha` 编辑配置、检查运行条件，显示诊断和调整建议，提供状态页入口 |
 
 概览组件使用 `view/status/include/36_routerha.js`，由 LuCI 首页统一加载、折叠和刷新。独立状态页通过 `menu.d` 注册 `view/status/routerha.js`，使用 LuCI 自带的轮询和表格。两个入口复用 `routerha/status.js`，不修改 LuCI 核心页面或主题。可参考 OpenWrt 25.12 的 [Keepalived 概览组件](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/status/include/35_keepalived.js)和[独立状态页](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/keepalived/overview.js)。
 
@@ -326,7 +326,7 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 
 | 字段 | 语义 |
 |---|---|
-| `state`、`alerts` | 服务状态为 `running`、`disabled` 或 `blocked`。告警为按重要性排序的文本数组，无告警时返回空数组 |
+| `state`、`alerts` | 服务状态为 `running`、`disabled` 或 `blocked`。告警为按检查来源汇总的文本数组，无告警时返回空数组 |
 | `local`、`peers` | 运行时返回本机对象及可见对端数组。每个节点包含 `ip`、`hostname`、`role`、`priority`、`preempt`，对端另有距最后有效心跳的 `last_seen_ms` |
 | `master_ip` | 本机观察到的最高排名 MASTER 地址，无主时为空。多主时另行告警，成员表保留所有节点通告的真实角色 |
 | `startup_remaining_ms`、`preempt_remaining_ms` | 启动等待、抢占倒计时的剩余毫秒数，未计时时为空 |
@@ -344,20 +344,48 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 - 正式卸载主程序时，通过 APK 卸载钩子停止接收新动作、执行退备并退出，再清理 HA 创建的共享 DHCP 段、防火墙引用、共享接口、MACVLAN 定义及专属路由、规则和 FDB。清理逻辑可重复运行。
 - 不回写用户原有接口历史配置，不自动恢复原 LAN 的 DHCP 或共享网关。停止时按退备处理可能留下禁用的业务口。卸载前应确保替代网关已接管，恢复单机使用需由用户明确配置。
 
-## 10. 实现前待定事项
+## 10. 第一版实现约定
 
-以下细节仍需定案，不应从实验参数或示例推导为产品默认值。
+### 10.1 UCI
 
-| 事项 | 需要给出的明确答案 |
+配置文件为 `/etc/config/routerha`，参见[出厂配置](../package/routerha/files/etc/config/routerha)。管理接口、心跳接口和共享网关的基础接口由同一选项指定。备机默认经共享 IPv4 上网，HA 不生成独立的 backup 接口。
+
+| 类型与段名 | 选项 |
 |---|---|
-| 节点身份 | 如何诊断重复的管理 IPv4 地址，避免与本机广播回环混淆 |
-| 停止与恢复 | netifd 重启时怎样恢复并尊重手动停用，STOP 如何处理在途动作及候选 |
-| 超时和重试 | 脚本、服务、网络操作的超时值，失败后重试范围以及防止旧子进程遗留的办法 |
-| 工程接口 | UCI 校验与错误提示、配置操作的 ubus 方法及权限、LuCI 配置页布局、资源巡检周期和日志容量 |
+| `global main` | `enabled` 默认 0，`interface` 默认 lan，`cluster_id` 为集群共用的随机标识，`priority` 为 1～254，`preempt` 默认 0，`preempt_delay` 为 0～3600 秒 |
+| `gateway gateway` | `ipaddr` 为共享 IPv4 CIDR，`macaddr` 为固定 MAC，`metric` 为 0～65535，`ipv6` 默认 0，启用时需设置 ULA 格式的 `ip6addr` |
+| `dhcp ipv4` | `enabled` 默认 0，其余为 IPv4 原生选项和列表 |
+| `dhcp ipv6` | 由 `gateway.ipv6` 控制，默认预填 RA、DHCPv6、SLAAC 和 RA 标志 |
+| `interface managed` | 每条 `list network` 选择一个原有三层接口 |
+| 匿名 `service` | 按段顺序执行，`name` 为服务脚本名，`master` 和 `backup` 分别指定动作 |
+
+服务动作有 `none`、`start`、`stop`、`restart`、`enable_start`、`enable_restart`、`disable_stop`。例如以下片段只在当选主机时启动示例服务，切备时停止。
+
+```uci
+config service
+    option name 'example'
+    option master 'start'
+    option backup 'stop'
+```
+
+不接管 RouterHA 自身、network、firewall、dnsmasq、odhcpd、rpcd 或 ubus。DHCP 片段不能指定 `interface`、`routerha_managed`、`ignore`、`dhcpv4`、`name` 或 `instance`，开关由 HA 统一管理。两份同时启用的片段不能重复定义同一键。
+
+### 10.2 运行参数与恢复
+
+- 启动后常驻 procd 服务，未开启 HA 时仅提供诊断。身份、受控接口或服务清单变更并重新加载时，按旧配置完成退备后再初始化。单独修改抢占或优先级无需重启服务。
+- 每 15 秒检查一次资源，执行失败后加倍延长，最长 300 秒。收到检查请求时可提前检查。修复在执行锁释放后进行，不重放用户脚本或服务动作。netifd 重启后重新核对自有设备。手动停用的原有接口不会因巡检而被反复拉起。
+- 每次网络操作上限 30 秒，补充脚本 15 秒，单个服务命令 10 秒，整轮服务命令共享 45 秒预算。子进程使用独立进程组，超时后终止并等待退出。失败记录在 ubus 和系统日志中，后续独立动作继续。补充脚本不得自行脱离进程组。
+- STOP 停止发报并拒绝新动作，清除修复请求，目标固定为 BACKUP。已有切备在途或处于切备保护期时无需重复提交。完成在途动作、必要的切备和保护期后退出。procd 强制终止上限为 210 秒。
+- 数据来自本机单调时钟。保存最近 8 个本机报文用于识别回环。同源、同集群但内容不同的有效心跳仅触发疑似重复 IP 告警，保留 10 秒，不参与选举。无法可靠区分内容完全相同的两个节点。
+- HA 使用 `/etc/routerha/network-owner` 和各段的归属标记确认持久化资源，`/var/run/routerha/network.json` 记录运行时条目。策略规则及路由表从 29025～29124 选空位，协议号 245，备机默认路由 Metric 为 29025。已有条目不被强行覆盖。若保留优先级更高的默认路由，备机流量仍可走原出口。
+- 若网络、DHCP 或防火墙有未提交的 UCI 改动，拒绝代为提交。需要退备时尽力释放确认归属的运行中共享网关和 FDB，并报告未完成的步骤。管理者应核对持久化设置及受控外部接口。
+- `routerha status` 只读，`routerha check` 可引发自愈。配置 ACL 只授予本插件的 UCI 写权限与固定脚本路径的读写权限。脚本具有 root 权限，配置写权限仅供可信管理员使用。日志走 OpenWrt 系统日志，不单独写入 Flash。角色切换结果保留至下一次切换，后续网络修复成功也不抹去当时的失败记录。
 
 ## 11. 验证依据与验收清单
 
-### 已有实验能说明什么
+当前版本的实际通过范围见[构建与隔离验证](testing.md)。下列早期实验和后续验收目标不代表本次已通过实机验证。
+
+### 设计阶段已有实验
 
 | 观察 | 适用范围 |
 |---|---|

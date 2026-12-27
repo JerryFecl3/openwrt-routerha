@@ -113,3 +113,168 @@ msgstr "实际状态"
 
 msgid "Diagnostics"
 msgstr "诊断信息"
+
+msgid "Manage RouterHA and its root hook"
+msgstr "管理 RouterHA 及其以 root 身份运行的补充脚本"
+
+msgid "Invalid or reserved DHCP option on line"
+msgstr "无效或保留的 DHCP 配置项，行号"
+
+msgid "Could not read the script"
+msgstr "无法读取补充脚本"
+
+msgid "Could not save the script"
+msgstr "无法保存补充脚本"
+
+msgid "Runs as root with MASTER or BACKUP before service actions. Saving this file takes effect at the next transition, independently of UCI changes."
+msgstr "执行服务动作前，系统以 root 身份运行脚本，并传入 MASTER 或 BACKUP。保存脚本会直接写入文件，下次切换时生效，无需应用 UCI 更改。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Save script"
+msgstr "保存脚本"
+
+msgid "RouterHA check unavailable"
+msgstr "暂时无法检查 RouterHA 运行条件"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "Cluster"
+msgstr "集群"
+
+msgid "Enable RouterHA"
+msgstr "启用 RouterHA"
+
+msgid "Startup immediately applies the BACKUP actions. Check the selected interfaces and services before enabling."
+msgstr "启动后会立即执行切备动作。启用前请核对选中的接口和服务。"
+
+msgid "Management and heartbeat interface"
+msgstr "管理与心跳接口"
+
+msgid "Keep a unique management IPv4 address on each node and disable DHCP and RA on this interface."
+msgstr "每个节点使用独立的管理 IPv4 地址，并在此接口上关闭 DHCP 和 RA 服务。"
+
+msgid "Cluster ID"
+msgstr "集群标识"
+
+msgid "Copy the same 16 lowercase hexadecimal digits to every node."
+msgstr "集群内所有节点填写相同的 16 位小写十六进制标识。"
+
+msgid "Invalid cluster ID"
+msgstr "集群标识格式错误"
+
+msgid "Generate a new cluster ID"
+msgstr "生成新的集群标识"
+
+msgid "Higher values take precedence."
+msgstr "数值越大，优先级越高。"
+
+msgid "Preemption delay (seconds)"
+msgstr "抢占延迟（秒）"
+
+msgid "Shared gateway"
+msgstr "共享网关"
+
+msgid "Use the same gateway addresses and MAC on all nodes. The shared IPv4 address must be in the management subnet."
+msgstr "所有节点使用相同的网关地址和 MAC。共享 IPv4 地址须与管理地址在同一子网。"
+
+msgid "Shared IPv4 address / prefix"
+msgstr "共享 IPv4 地址及前缀长度"
+
+msgid "Shared MAC address"
+msgstr "共享 MAC 地址"
+
+msgid "Enter a unicast MAC address"
+msgstr "请输入单播 MAC 地址"
+
+msgid "Route metric"
+msgstr "路由跃点数（Metric）"
+
+msgid "Enable shared IPv6 and RA settings"
+msgstr "启用共享 IPv6 和 RA 配置"
+
+msgid "Static IPv6 ULA / prefix"
+msgstr "静态 IPv6 ULA 地址及前缀长度"
+
+msgid "DHCP and RA"
+msgstr "DHCP 与 RA"
+
+msgid "Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically."
+msgstr "每行填写一条 UCI option 或 list。关闭功能时保留配置。共享接口归属与服务开关由系统自动管理。"
+
+msgid "Enable DHCPv4 on the shared gateway"
+msgstr "在共享网关上启用 DHCPv4"
+
+msgid "DHCPv4 options"
+msgstr "DHCPv4 配置"
+
+msgid "IPv6, RA and DHCPv6 options"
+msgstr "IPv6、RA 和 DHCPv6 配置"
+
+msgid "These options take effect when IPv6 is enabled on the Shared gateway tab."
+msgstr "在「共享网关」中启用 IPv6 后，此处配置生效。"
+
+msgid "Role switching"
+msgstr "主备切换"
+
+msgid "Managed interfaces"
+msgstr "受控接口"
+
+msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. Do not select the management interface."
+msgstr "主机启用，备机禁用。保留原有 auto 设置。请勿选择管理接口。"
+
+msgid "Edit supplemental script"
+msgstr "编辑补充脚本"
+
+msgid "Services"
+msgstr "服务"
+
+msgid "Services run in the order shown. Unlisted services are left alone."
+msgstr "按列表顺序执行服务动作。未列出的服务保持原样。"
+
+msgid "Service"
+msgstr "服务名称"
+
+msgid "Invalid or protected service"
+msgstr "服务名称无效或该服务受保护"
+
+msgid "No action"
+msgstr "不操作"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Enable and start"
+msgstr "启用自启并启动"
+
+msgid "Enable and restart"
+msgstr "启用自启并重启"
+
+msgid "Disable and stop"
+msgstr "禁用自启并停止"
+
+msgid "Set the cluster ID, shared IPv4 address and shared MAC before enabling RouterHA."
+msgstr "启用 RouterHA 前请设置集群标识、共享 IPv4 地址和共享 MAC 地址。"
+
+msgid "A static ULA with prefix is required for shared IPv6."
+msgstr "启用共享 IPv6 时须填写静态 ULA 地址和前缀长度。"
+
+msgid "The management interface cannot be managed by RouterHA."
+msgstr "管理接口不能加入受控接口列表。"
+
+msgid "Choose existing interfaces other than loopback and lan_share."
+msgstr "请选择现有接口，排除 loopback 和 lan_share。"
+
+msgid "Select each service only once."
+msgstr "每个服务只能选择一次。"
+
+msgid "An option cannot be set in both DHCP editors at once."
+msgstr "两个 DHCP 编辑区不能同时设置同名选项。"

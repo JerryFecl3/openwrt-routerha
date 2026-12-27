@@ -1,0 +1,79 @@
+import * as fs from 'fs';
+import { cursor } from 'uci';
+import { validate } from '../package/routerha/files/usr/share/routerha/config.uc';
+
+const dir = fs.mkdtemp('/tmp/routerha-config.XXXXXX');
+assert(dir && fs.mkdir(dir + '/delta', 0700));
+const files = ['network','firewall','dhcp','routerha'];
+for (let name in files)
+	assert(fs.writefile(dir + '/' + name, name == 'routerha' ?
+		fs.readfile('package/routerha/files/etc/config/routerha') : '\n'));
+
+let c = cursor(dir, dir + '/delta', '');
+let live = { lan: { up:true, l3_device:'eth0', metric:100, macaddr:'02:00:00:00:02:01',
+	'ipv4-address': [ { address:'192.0.2.9', mask:24 } ] } };
+function check() {
+	return validate(c, live, true, 'router', () => true);
+}
+assert(!check().cfg.enabled);
+assert(length(check().errors));
+c.set('network','lan','interface');
+c.set('network','lan','device','eth0');
+c.set('network','wan','interface');
+c.set('firewall','trusted','zone');
+c.set('firewall','trusted','network',['lan']);
+c.set('dhcp','lan','dhcp');
+c.set('dhcp','lan','interface','lan');
+c.set('dhcp','lan','ignore','1');
+c.set('routerha','main','enabled','1');
+c.set('routerha','main','cluster_id','f123456789abcd00');
+c.set('routerha','gateway','ipaddr','192.0.2.1/24');
+c.set('routerha','gateway','macaddr','02:00:00:00:01:01');
+c.set('routerha','gateway','ip6addr','fd42::1/64');
+c.set('routerha','managed','network',['wan']);
+let result = check();
+assert(!length(result.errors), sprintf('%J',result));
+assert(result.cfg.subnet == '192.0.2.0/24' && result.cfg.zone == 'trusted');
+assert(length(result.warnings) == 1);
+assert(length(validate(c, live, false, 'router', () => true).errors));
+for (let v4 in ['0','1']) {
+	for (let v6 in ['0','1']) {
+		c.set('routerha','ipv4','enabled',v4);
+		c.set('routerha','gateway','ipv6',v6);
+		let data = check();
+		assert(!length(data.errors),sprintf('%J',data));
+		assert(data.cfg.dhcp.dhcpv4 == (v4 == '1' ? 'server' : 'disabled'));
+		assert(data.cfg.dhcp.ra == (v6 == '1' ? 'server' : 'disabled'));
+		assert(!!data.cfg.gateway.ip6addr == (v6 == '1'));
+		assert(!!data.cfg.dhcp.ignore == (v4 == '0' && v6 == '0'));
+	}
+}
+function reject(pkg, section, option, value) {
+	let old = c.get(pkg,section,option);
+	c.set(pkg,section,option,value);
+	assert(length(check().errors), option + ' should be rejected');
+	if (old == null) c.delete(pkg,section,option);
+	else c.set(pkg,section,option,old);
+}
+for (let addr in ['192.0.2.9/24','198.51.100.1/24','192.0.2.1/23','192.0.2.255/24','192.0.2.0/24','bad'])
+	reject('routerha','gateway','ipaddr',addr);
+reject('dhcp','lan','ignore','0');
+reject('dhcp','lan','ra','server');
+reject('routerha','gateway','macaddr',live.lan.macaddr);
+reject('routerha','gateway','macaddr','01:00:00:00:01:01');
+reject('routerha','gateway','ip6addr','2001:db8::1/64');
+reject('routerha','managed','network',['lan']);
+reject('routerha','main','priority','255');
+reject('routerha','ipv4','interface','lan');
+reject('routerha','ipv6','start','1');
+let id = c.add('routerha','service');
+c.set('routerha',id,'name','test');
+reject('routerha',id,'name','../sh');
+reject('routerha',id,'master','custom');
+reject('routerha',id,'name','routerha');
+assert(!length(check().errors));
+for (let name in files)
+	fs.unlink(dir + '/' + name);
+fs.rmdir(dir + '/delta');
+fs.rmdir(dir);
+print("configuration checks passed\n");

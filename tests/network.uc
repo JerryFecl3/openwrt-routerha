@@ -1,0 +1,116 @@
+// This test writes UCI only in a new, private directory. No ubus, network or service operations.
+import * as fs from 'fs';
+import { cursor } from 'uci';
+import { applicable, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
+
+let dir = '/tmp/routerha-uci-' + clock(true)[1];
+assert(fs.mkdir(dir, 0700));
+assert(fs.mkdir(dir + '/delta', 0700));
+function fresh() { return cursor(dir, dir + '/delta', ''); }
+function save(c) {
+	for (let pkg in c.changes())
+		assert(c.commit(pkg));
+	return fresh();
+}
+
+const cfg = {
+	interface: 'lan', device: 'br-lan', zone: 'trusted', networks: [ 'wan' ],
+	gateway: { ipaddr: '192.0.2.1/24', macaddr: '02:00:00:00:01:01', metric: '10' },
+	dhcp: { dhcpv4: 'disabled', ra: 'disabled', dhcpv6: 'disabled' }
+};
+for (let name in [ 'network', 'firewall', 'dhcp' ])
+	assert(fs.writefile(dir + '/' + name, '\n'));
+let c = fresh();
+c.set('network', 'lan', 'interface');
+c.set('network', 'lan', 'device', 'br-lan');
+c.set('network', 'wan', 'interface');
+c.set('network', 'wan', 'auto', '1');
+c.set('network', 'wan', 'proto', 'pppoe');
+c.set('firewall', 'trusted', 'zone');
+c.set('firewall', 'trusted', 'network', [ 'lan', 'vpn' ]);
+c.set('firewall', 'guest', 'zone');
+c.set('firewall', 'guest', 'network', 'guest vpn2');
+c.set('dhcp', 'lan', 'dhcp');
+c.set('dhcp', 'lan', 'ignore', '1');
+c = save(c);
+assert(!length(conflicts(c, false)));
+c.set('network', 'lan_share', 'interface');
+assert(length(conflicts(c, false)));
+c.set('network', 'lan_share', 'routerha_managed', '1');
+assert(length(conflicts(c, false)));
+c = fresh();
+stage(c, cfg, 'BACKUP', 'switch');
+c = save(c);
+assert(c.get('network', 'wan', 'disabled') == '1');
+assert(c.get('network', 'wan', 'auto') == '1');
+assert(c.get('network', 'lan_share', 'auto') == '0');
+assert(c.get('network', 'lan_share', 'disabled') == '1');
+assert(c.get('network', 'ha_lan', 'mode') == 'bridge');
+assert(join(' ', c.get('firewall', 'trusted', 'network')) == 'lan vpn lan_share');
+assert(!length(conflicts(c, true)));
+stage(c, cfg, 'BACKUP', 'repair');
+assert(!length(keys(c.changes())));
+c.set('network', 'lan_share', 'auto', '1');
+c.set('network', 'ha_lan', 'mode', 'vepa');
+c.set('network', 'ha_lan', 'bogus', 'rogue');
+c.set('firewall', 'guest', 'network', 'guest vpn2 lan_share');
+c.set('network', 'wan', 'disabled', '0');
+c = save(c);
+stage(c, cfg, 'BACKUP', 'repair');
+c = save(c);
+assert(c.get('network', 'wan', 'disabled') == '0');
+assert(c.get('network', 'lan_share', 'auto') == '1');
+assert(c.get('network', 'ha_lan', 'bogus') == null);
+assert(c.get('network', 'ha_lan', 'mode') == 'bridge');
+assert(c.get('firewall', 'guest', 'network') == 'guest vpn2');
+
+for (let v4 in [ true, false ]) {
+	for (let v6 in [ true, false ]) {
+		cfg.gateway.ip6addr = v6 ? 'fd42:100::1/64' : null;
+		cfg.dhcp = {
+			dhcpv4: v4 ? 'server' : 'disabled', ra: v6 ? 'server' : 'disabled',
+			dhcpv6: v6 ? 'server' : 'disabled'
+		};
+		if (v6)
+			cfg.dhcp.dns = [ 'fd42:100::1', 'fd42:100::2' ];
+		stage(c, cfg, 'MASTER', 'switch');
+		c = save(c);
+		assert(c.get('network', 'wan', 'disabled') == null);
+		assert(c.get('network', 'wan', 'auto') == '1');
+		assert(c.get('network', 'lan_share', 'disabled') == null);
+		assert(c.get('network', 'lan_share', 'ip6addr') == cfg.gateway.ip6addr);
+		assert(c.get('dhcp', 'lan_share', 'dhcpv4') == cfg.dhcp.dhcpv4);
+		assert(c.get('dhcp', 'lan_share', 'ra') == cfg.dhcp.ra);
+		assert(length(c.get('dhcp', 'lan_share', 'dns') ?? []) == (v6 ? 2 : 0));
+		stage(c, cfg, 'MASTER', 'repair');
+		assert(!length(keys(c.changes())));
+	}
+}
+let stale = fresh();
+stale.delete('network', 'wan');
+stale.delete('firewall', 'trusted');
+let errors = [];
+let safe = applicable(stale, cfg, errors);
+assert(length(errors) == 2);
+stage(stale, safe, 'BACKUP', 'switch');
+assert(stale.get('network', 'lan_share', 'disabled') == '1');
+assert(stale.get('network', 'wan') == null);
+assert(stale.get('firewall', 'guest', 'network') == 'guest vpn2');
+c.delete('network', 'ha_lan', 'routerha_managed');
+assert(length(conflicts(c, true)));
+stage(c, {}, 'BACKUP', 'cleanup');
+c = save(c);
+assert(c.get('network', 'ha_lan') == 'device');
+assert(c.get('network', 'lan_share') == null);
+assert(c.get('dhcp', 'lan_share') == null);
+assert(c.get('network', 'wan', 'proto') == 'pppoe');
+assert(c.get('dhcp', 'lan', 'ignore') == '1');
+assert(join(' ', c.get('firewall', 'trusted', 'network')) == 'lan vpn');
+stage(c, {}, 'BACKUP', 'cleanup');
+assert(!length(keys(c.changes())));
+for (let name in [ 'network', 'firewall', 'dhcp' ]) {
+	fs.unlink(dir + '/' + name);
+	fs.unlink(dir + '/delta/' + name);
+}
+assert(fs.rmdir(dir + '/delta') && fs.rmdir(dir));
+print('Network UCI tests passed\n');

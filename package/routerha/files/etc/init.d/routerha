@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+
+START=97
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	mkdir -p -m 700 /var/run/routerha/uci /etc/routerha
+	chmod 700 /var/run/routerha
+	procd_open_instance
+	procd_set_param command /usr/bin/ucode /usr/share/routerha/main.uc
+	procd_set_param stderr 1
+	procd_set_param respawn 3600 5 5
+	procd_set_param term_timeout 210
+	procd_close_instance
+}
+
+reload_service() {
+	procd_send_signal routerha '*' HUP
+}
+
+service_triggers() {
+	local pkg
+	procd_add_reload_trigger routerha
+	for pkg in network dhcp firewall; do
+		procd_add_config_trigger "config.change" "$pkg" /bin/ubus call routerha check
+	done
+}
+
+service_stopped() {
+	# procd signals asynchronously. Do not race restart or APK removal with STOP.
+	local n=0
+	while ubus -t 1 list routerha 2>/dev/null | grep -qx routerha; do
+		[ "$n" -lt 215 ] || return 1
+		sleep 1
+		n=$((n+1))
+	done
+}

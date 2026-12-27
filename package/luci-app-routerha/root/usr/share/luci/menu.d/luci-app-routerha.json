@@ -9,5 +9,16 @@
 		"depends": {
 			"acl": [ "luci-app-routerha-status" ]
 		}
+	},
+	"admin/services/routerha": {
+		"title": "RouterHA",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "routerha/config"
+		},
+		"depends": {
+			"acl": [ "luci-app-routerha-config" ]
+		}
 	}
 }

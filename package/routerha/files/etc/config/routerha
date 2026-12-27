@@ -1,0 +1,27 @@
+config global 'main'
+	option enabled '0'
+	option interface 'lan'
+	option priority '100'
+	option preempt '0'
+	option preempt_delay '10'
+
+config gateway 'gateway'
+	option metric '10'
+	option ipv6 '0'
+
+config dhcp 'ipv4'
+	option enabled '0'
+	option start '100'
+	option limit '150'
+	option leasetime '12h'
+	option force '1'
+
+config dhcp 'ipv6'
+	option ra 'server'
+	option dhcpv6 'server'
+	option ndp 'disabled'
+	option ra_slaac '1'
+	list ra_flags 'managed-config'
+	list ra_flags 'other-config'
+
+config interface 'managed'

@@ -1,6 +1,8 @@
 'use strict';
 'require baseclass';
 'require rpc';
+'require dom';
+'require poll';
 
 const callStatus = rpc.declare({ object: 'routerha', method: 'status', reject: true });
 
@@ -30,31 +32,43 @@ function section(title, body) {
 	return E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ title ]), body ]);
 }
 
-function summary(data, compact = true) {
+function members(data) {
+	return table([
+		_('Hostname'), _('Management IPv4'), _('Role'), _('Priority'), _('Preemption'), _('Last heartbeat')
+	], [data.local, ...data.peers].map((n, i) => [
+		n.hostname, n.ip, roleLabel(n.role), n.priority,
+		n.preempt === true ? _('Enabled') : n.preempt === false ? _('Disabled') : null,
+		i === 0 ? _('Local node') : duration(n.last_seen_ms) + (Number.isInteger(n.seq) ? ' · #' + n.seq : '')
+	]));
+}
+
+function summary(data, compact) {
 	if (!data)
 		return notice(_('RouterHA status unavailable'));
 
 	const items = [];
 	const election = data.mode === 'election';
-	if (election)
+	if (election && !compact)
 		items.push(E('p', { 'class': 'alert-message notice' }, [ _('Election only · Simulated actions') ]));
 
 	if (data.state === 'running') {
 		const nodes = [ data.local, ...data.peers ];
 		const masters = nodes.filter(n => n.role === 'MASTER');
-		const gateway = data.gateway;
-		const rows = [
-			[ _('Local role'), roleLabel(data.local.role) ],
-			[ election ? _('Elected master') : _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
-			[ _('Visible nodes'), nodes.length ]
-		];
+		if (compact)
+			items.push(members(data));
+		else {
+			const gateway = data.gateway;
+			const rows = [
+				[ _('Local role'), roleLabel(data.local.role) ],
+				[ election ? _('Elected master') : _('Current master'), masters.find(n => n.ip === data.master_ip)?.ip || masters.map(n => n.ip).join(', ') || _('None') ],
+				[ _('Visible nodes'), nodes.length ]
+			];
 
-		if (!election)
-			rows.push([ _('Shared gateway on this node'), gateway?.ipaddr ?
-				gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]);
-		if (compact && data.execution?.current)
-			rows.push([ election ? _('Simulated action') : _('Action in progress'), data.execution.current ]);
-		items.push(table([], rows));
+			if (!election)
+				rows.push([ _('Shared gateway on this node'), gateway?.ipaddr ?
+					gateway.ipaddr + ' · ' + (gateway.up === true ? _('Up') : gateway.up === false ? _('Down') : _('Unknown')) : null ]);
+			items.push(table([], rows));
+		}
 
 		if (masters.length > 1)
 			items.push(notice(_('Multiple masters visible')));
@@ -94,19 +108,26 @@ return baseclass.extend({
 		}
 	},
 
-	summary,
+	overview(data) {
+		return summary(data, true);
+	},
+
+	live(data, render, hidden) {
+		const panel = E('div', {}, [ render(data) ]);
+		poll.add(async () => {
+			if (hidden?.())
+				return;
+			const next = await this.read();
+			if (!hidden?.())
+				dom.content(panel, render(next));
+		}, 5);
+		return panel;
+	},
 
 	details(data) {
 		const blocks = [ section(_('Overview'), summary(data, false)) ];
 		if (data?.state === 'running') {
-			const nodes = [ data.local, ...data.peers ];
-			blocks.push(section(_('Cluster members'), table([
-				_('Hostname'), _('Management IPv4'), _('Role'), _('Priority'), _('Preemption'), _('Last heartbeat')
-			], nodes.map((n, i) => [
-				n.hostname, n.ip, roleLabel(n.role), n.priority,
-				n.preempt === true ? _('Enabled') : n.preempt === false ? _('Disabled') : null,
-				i === 0 ? _('Local node') : duration(n.last_seen_ms)
-			]))));
+			blocks.push(section(_('Cluster members'), members(data)));
 
 			const exec = data.execution;
 			blocks.push(section(data.mode === 'election' ? _('Simulated transitions') : _('Local transitions'), table([], [

@@ -5,16 +5,16 @@ import { readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL('../package/luci-app-routerha/' + path, import.meta.url), 'utf8');
 const json = path => JSON.parse(read('root/usr/share/' + path + '/luci-app-routerha.json'));
 const local = { ip: '192.0.2.9', hostname: 'Local', priority: 98, role: 'BACKUP', preempt: true };
-const peer = { ...local, hostname: '<img src=x>', ip: '192.0.2.10', role: 'MASTER', last_seen_ms: 700 };
+const peer = { ...local, hostname: '<img src=x>', ip: '192.0.2.10', role: 'MASTER', last_seen_ms: 700, seq: 41 };
 const snapshot = { state: 'running', local, peers: [peer], alerts: [] };
 
 // Exercise the LuCI modules with an in-memory RPC endpoint and text-only DOM.
 function setup(allowed = true) {
-	const ctx = { data: snapshot, reads: 0 };
+	const ctx = { data: snapshot, reads: 0, polls: [] };
 	const baseclass = { extend: obj => obj };
 	const bindings = {
 		baseclass, view: baseclass, _: s => s, L: { url: (...args) => '/' + args.join('/') },
-		poll: { add: fn => { ctx.refresh = fn; } },
+		poll: { add: (fn, interval) => { assert.equal(interval, 5); ctx.polls.push(fn); } },
 		dom: { content: (node, value) => { node.children = [value]; } },
 		E(tag, attrs, children) {
 			assert.ok(Array.isArray(children), 'Render dynamic content as text children');
@@ -37,7 +37,11 @@ function setup(allowed = true) {
 	bindings.ha = load('routerha/status');
 	ctx.home = load('view/status/include/36_routerha');
 	ctx.page = load('view/status/routerha');
-	ctx.summary = async () => JSON.stringify(ctx.home.render(await ctx.home.load()));
+	ctx.summary = async () => {
+		if (ctx.home.panel)
+			await ctx.polls.at(-1)();
+		return JSON.stringify(ctx.home.render(await ctx.home.load()));
+	};
 	return ctx;
 }
 
@@ -52,14 +56,14 @@ test('menu and overview require read access only', async () => {
 	assert.equal(ctx.reads, 0);
 });
 
-test('overview links to detail, keeps election and execution separate', async () => {
+test('overview shows the member table without the summary or a link', async () => {
 	const ctx = setup();
 	ctx.data = { ...snapshot, execution: { current: 'MASTER', pending: 'BACKUP' },
 		gateway: { ipaddr: '192.0.2.1/24', up: true }, alerts: ['switch in progress'] };
 	const brief = await ctx.summary();
-	for (const item of ['/admin/status/routerha', 'BACKUP', peer.ip, '192.0.2.1/24', 'switch in progress'])
+	for (const item of ['Hostname', local.ip, 'BACKUP', peer.ip, peer.hostname, 'MASTER', '#41', 'switch in progress'])
 		assert.ok(brief.includes(item));
-	assert.ok(!brief.includes(peer.hostname));
+	assert.doesNotMatch(brief, /href|Visible nodes|Shared gateway|Local role/);
 	const detail = JSON.stringify(ctx.page.render(await ctx.page.load()));
 	for (const item of [peer.hostname, '0.7 s', 'Pending action', 'Last result'])
 		assert.ok(detail.includes(item));
@@ -85,12 +89,12 @@ test('failed reads clear stale roles, polling recovers without reloading', async
 	const view = ctx.page.render(await ctx.page.load());
 	for (const failure of [new Error('RPC unavailable'), {}, { ...snapshot, peers: [null] }]) {
 		ctx.data = failure;
-		await ctx.refresh();
+		await ctx.polls[0]();
 		assert.doesNotMatch(JSON.stringify(view), /BACKUP|MASTER/);
 		assert.match(await ctx.summary(), /status unavailable/);
 	}
 	ctx.data = snapshot;
-	await ctx.refresh();
+	await ctx.polls[0]();
 	assert.match(JSON.stringify(view), /BACKUP/);
 });
 
@@ -107,7 +111,7 @@ test('details show observed resources and all alerts, overview stays compact', a
 		assert.ok(detail.includes(item));
 });
 
-test('election-only overview and details identify simulation and hide actual resources', async () => {
+test('only the full status page identifies simulation', async () => {
 	const ctx = setup();
 	ctx.data = { ...snapshot, mode: 'election', resources: [], execution: {
 		current: 'BACKUP', pending: 'MASTER', protection_remaining_ms: 1700, last_result: 'BACKUP SIMULATED'
@@ -115,21 +119,43 @@ test('election-only overview and details identify simulation and hide actual res
 	const page = ctx.page.render(await ctx.page.load());
 	const brief = await ctx.summary();
 	const detail = JSON.stringify(page);
-	for (const display of [brief, detail]) {
-		assert.match(display, /Election only · Simulated actions/);
-		assert.match(display, /Elected master/);
-		assert.doesNotMatch(display, /Shared gateway|Local resources/);
-	}
-	assert.match(brief, /Simulated action/);
+	assert.doesNotMatch(brief, /Election only|Simulated|Elected master|Shared gateway|Local resources|href/);
+	assert.match(brief, /Hostname/);
+	assert.match(detail, /Election only · Simulated actions/);
+	assert.match(detail, /Elected master/);
+	assert.doesNotMatch(detail, /Shared gateway|Local resources/);
 	for (const item of ['Simulated transitions', '1.7 s', 'BACKUP SIMULATED', peer.hostname])
 		assert.ok(detail.includes(item));
 
 	ctx.data.gateway = { ipaddr: '192.0.2.1/24', up: true };
 	ctx.data.resources = [{ name: 'lan_share', state: 'up' }];
-	await ctx.refresh();
+	await ctx.polls[0]();
 	assert.doesNotMatch(JSON.stringify(page), /lan_share|192\.0\.2\.1\//);
 	ctx.data.mode = 'normal';
-	await ctx.refresh();
+	await ctx.polls[0]();
 	assert.match(JSON.stringify(page), /Shared gateway on this node/);
 	assert.doesNotMatch(JSON.stringify(page), /Election only/);
+});
+
+test('overview reuses its panel, skips collapsed polls and updates all members every five seconds', async () => {
+	const ctx = setup();
+	const panel = await ctx.home.load();
+	assert.equal(await ctx.home.load(), panel);
+	assert.equal(ctx.polls.length, 1);
+	ctx.home.hide = true;
+	await ctx.polls[0]();
+	assert.equal(ctx.reads, 1);
+	ctx.home.hide = false;
+	ctx.data = { ...snapshot, peers: [{ ...peer, seq: 46 }, { ...local, ip: '192.0.2.11', hostname: 'Third' }] };
+	await ctx.polls[0]();
+	assert.equal(ctx.reads, 2);
+	assert.match(JSON.stringify(panel), /Third/);
+	assert.match(JSON.stringify(panel), /#46/);
+	assert.doesNotMatch(JSON.stringify(panel), /#41/);
+	ctx.data = new Error('offline');
+	await ctx.polls[0]();
+	assert.doesNotMatch(JSON.stringify(panel), /MASTER|BACKUP/);
+	ctx.data = snapshot;
+	await ctx.polls[0]();
+	assert.match(JSON.stringify(panel), /#41/);
 });

@@ -1,7 +1,5 @@
 'use strict';
 'require view';
-'require dom';
-'require poll';
 'require routerha.status as ha';
 
 return view.extend({
@@ -10,12 +8,7 @@ return view.extend({
 	},
 
 	render(data) {
-		const content = E('div', {}, [ ha.details(data) ]);
-		poll.add(async () => {
-			dom.content(content, ha.details(await ha.read()));
-		});
-
-		return E('div', {}, [ E('h2', {}, [ 'RouterHA' ]), content ]);
+		return E('div', {}, [ E('h2', {}, [ 'RouterHA' ]), ha.live(data, ha.details) ]);
 	},
 
 	handleSaveApply: null,

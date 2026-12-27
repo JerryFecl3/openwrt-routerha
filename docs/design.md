@@ -323,11 +323,11 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 
 | 入口 | 用途 |
 |---|---|
-| 状态 → 概览（首页） | 在 `admin/status/overview` 增加可折叠的 RouterHA 专属区域。显示本机角色、当前主节点、可见节点数、本机共享网关、切换动作和主要告警，提供详情链接 |
+| 状态 → 概览（首页） | 在 `admin/status/overview` 增加可折叠的 RouterHA 专属区域。展示集群成员表及主要告警，不显示运行模式提示或跳转链接 |
 | 状态 → RouterHA | 在 `admin/status/routerha` 提供独立只读页面。展开集群成员表、抢占计时、本机执行进度、实际资源状态与完整告警 |
 | 服务 → RouterHA | 在 `admin/services/routerha` 编辑配置、检查运行条件，显示诊断和调整建议，提供状态页入口 |
 
-概览组件使用 `view/status/include/36_routerha.js`，由 LuCI 首页统一加载、折叠和刷新。独立状态页通过 `menu.d` 注册 `view/status/routerha.js`，使用 LuCI 自带的轮询和表格。两个入口复用 `routerha/status.js`，不修改 LuCI 核心页面或主题。可参考 OpenWrt 25.12 的 [Keepalived 概览组件](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/status/include/35_keepalived.js)和[独立状态页](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/keepalived/overview.js)。
+概览组件使用 `view/status/include/36_routerha.js`，由 LuCI 首页加载和折叠。两个入口复用同一成员表和 LuCI 的 5 秒轮询，折叠时跳过请求。对端显示距上次心跳时间和序号。独立状态页通过 `menu.d` 注册 `view/status/routerha.js`，使用 LuCI 自带的轮询和表格。两个入口复用 `routerha/status.js`，不修改 LuCI 核心页面或主题。可参考 OpenWrt 25.12 的 [Keepalived 概览组件](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/status/include/35_keepalived.js)和[独立状态页](https://github.com/openwrt/luci/blob/openwrt-25.12/applications/luci-app-keepalived/htdocs/luci-static/resources/view/keepalived/overview.js)。
 
 ### 8.3 只读状态数据
 
@@ -335,7 +335,7 @@ LuCI 按用户指定顺序列出系统服务，为每项分别选择切主和切
 
 | 字段 | 语义 |
 |---|---|
-| `mode` | 当前运行模式。退出旧模式期间仍报告旧模式。仅选举时概览和详情明确标注模拟切换，省略 `gateway`，`resources` 为空数组，`execution.last_result` 以 `SIMULATED` 标识模拟结果 |
+| `mode` | 当前运行模式。退出旧模式期间仍报告旧模式。仅选举时仅在独立状态页标注模拟切换，省略 `gateway`，`resources` 为空数组，`execution.last_result` 以 `SIMULATED` 标识模拟结果 |
 | `state`、`alerts` | 服务状态为 `running`、`disabled` 或 `blocked`。告警为按检查来源汇总的文本数组，无告警时返回空数组 |
 | `local`、`peers` | 运行时返回本机对象及可见对端数组。每个节点包含 `ip`、`hostname`、`role`、`priority`、`preempt`，对端另有距最后有效心跳的 `last_seen_ms` |
 | `master_ip` | 本机观察到的最高排名 MASTER 地址，无主时为空。多主时另行告警，成员表保留所有节点通告的真实角色 |
@@ -429,7 +429,7 @@ config service
 | T16 | 多备机混合抢占开关与不同延迟 | 仅允许抢占且符合条件的最高排名者计时。正常心跳不重置计时，延迟为 0 时立即抢占，原主超时则立即转普通竞选 |
 | T17 | 抢占期间更换主节点、出现多主或失去抢占资格 | 清空原计时，重新满足条件后从零计时。多主期间 BACKUP 不发起抢占 |
 | T18 | 切主途中遇到更高排名 MASTER | 立即通告 BACKUP，切备进入唯一候选。当前动作与保护期照常结束，重复报文不重复执行 |
-| T19 | LuCI 首页与独立状态页 | 首页可折叠并跳转详情，两个入口反映同一状态。区分启动等待、无主、多主、切换中和业务实际状态。断开及恢复 ubus 时旧状态清除并自动恢复 |
+| T19 | LuCI 首页与独立状态页 | 首页可折叠，两个入口每 5 秒更新同一成员表。区分启动等待、无主、多主、切换中和业务实际状态。断开及恢复 ubus 时旧状态清除并自动恢复 |
 | T20 | LuCI 权限与刷新 | 无权限时隐藏入口。只读用户可查看状态但无配置写权限。轮询不触发业务操作，异常主机名和诊断内容仅作为文本展示 |
 | T21 | 两台仅选举节点，保留 LAN DHCP 和脚本探针，不填共享网关 | 真实心跳、切换、停止与检查均不改变业务配置及内核网络状态，探针没有被调用 |
 | T22 | 两种模式使用同一集群标识，运行中切换模式 | 相互忽略。离开正常模式时先真实退备，恢复正常模式需要再次通过完整检查并从 BACKUP 启动 |

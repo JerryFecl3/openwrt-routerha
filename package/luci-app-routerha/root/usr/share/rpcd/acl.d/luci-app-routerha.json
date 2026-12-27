@@ -1,0 +1,10 @@
+{
+	"luci-app-routerha-status": {
+		"description": "Read RouterHA status",
+		"read": {
+			"ubus": {
+				"routerha": [ "status" ]
+			}
+		}
+	}
+}

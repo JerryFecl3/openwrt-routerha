@@ -1,0 +1,13 @@
+{
+	"admin/status/routerha": {
+		"title": "RouterHA",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "status/routerha"
+		},
+		"depends": {
+			"acl": [ "luci-app-routerha-status" ]
+		}
+	}
+}

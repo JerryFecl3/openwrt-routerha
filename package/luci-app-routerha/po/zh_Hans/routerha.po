@@ -1,0 +1,115 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Read RouterHA status"
+msgstr "读取 RouterHA 状态"
+
+msgid "View RouterHA status"
+msgstr "查看 RouterHA 详细状态"
+
+msgid "RouterHA status unavailable"
+msgstr "暂时无法读取 RouterHA 状态"
+
+msgid "Local role"
+msgstr "本机角色"
+
+msgid "Current master"
+msgstr "当前主节点"
+
+msgid "None"
+msgstr "无"
+
+msgid "Visible nodes"
+msgstr "可见节点数（含本机）"
+
+msgid "Shared gateway on this node"
+msgstr "本机共享网关"
+
+msgid "Up"
+msgstr "运行中"
+
+msgid "Down"
+msgstr "未运行"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Action in progress"
+msgstr "正在执行"
+
+msgid "Multiple masters visible"
+msgstr "检测到多个主节点"
+
+msgid "Startup delay"
+msgstr "启动等待剩余时间"
+
+msgid "No master visible"
+msgstr "当前未发现主节点"
+
+msgid "RouterHA is disabled"
+msgstr "RouterHA 未启用"
+
+msgid "Startup blocked"
+msgstr "启动受阻"
+
+msgid "Overview"
+msgstr "概览"
+
+msgid "Cluster members"
+msgstr "集群成员"
+
+msgid "Hostname"
+msgstr "主机名"
+
+msgid "Management IPv4"
+msgstr "管理 IPv4 地址"
+
+msgid "Role"
+msgstr "角色"
+
+msgid "Priority"
+msgstr "优先级"
+
+msgid "Preemption"
+msgstr "抢占"
+
+msgid "Last heartbeat"
+msgstr "距上次心跳"
+
+msgid "Enabled"
+msgstr "已开启"
+
+msgid "Disabled"
+msgstr "已关闭"
+
+msgid "Local node"
+msgstr "本机"
+
+msgid "Local transitions"
+msgstr "本机切换进度"
+
+msgid "Preemption delay remaining"
+msgstr "抢占延迟剩余时间"
+
+msgid "Pending action"
+msgstr "待执行动作"
+
+msgid "Protection time remaining"
+msgstr "保护期剩余时间"
+
+msgid "Last result"
+msgstr "最近执行结果"
+
+msgid "Local resources"
+msgstr "本机资源"
+
+msgid "Resource"
+msgstr "资源"
+
+msgid "Observed state"
+msgstr "实际状态"
+
+msgid "Diagnostics"
+msgstr "诊断信息"

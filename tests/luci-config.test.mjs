@@ -41,7 +41,7 @@ async function setup(admin = true, offline = false) {
 		ipv4: { enabled: '1', start: '20' }, ipv6: { ra: 'server' },
 		managed: { network: ['wan'] }, s1: { name: 'uhttpd' }, s2: { name: 'ddns' }
 	};
-	const fields = {}, tabs = {}, calls = [], writes = [], parsed = [];
+	const fields = {}, tabs = {}, calls = [], writes = [], parsed = [], validated = [];
 	const uci = {
 		load() {},
 		sections: () => ['lo', 'loopback', 'lan', 'lan_share', 'wan', 'backup', 'guest'].map(n => ({ '.name': n })),
@@ -64,19 +64,22 @@ async function setup(admin = true, offline = false) {
 				tab(key) { tabs[key] = []; },
 				taboption(tab, kind, key, ...args) {
 					tabs[tab].push(key);
-					const field = this.option(kind, key);
+					const field = this.option(kind, key, ...args);
 					if (kind === 'SectionValue') {
 						field.subsection = map.section(...args);
-						// LuCI delegates parse to each nested section even when the tab is hidden.
+						// LuCI delegates parse to each nested section.
 						field.parse = async () => { parsed.push(tab); };
 					}
 					return field;
 				},
 				cfgsections: () => ['s1', 's2'],
-				option(type, key) {
+				option(type, key, title, description) {
 					return fields[sid + '.' + key] = {
+						title, description,
 						values: [], value(v) { this.values.push(v); }, depends(...args) { this.dependency = args; },
-						formvalue(id) { return this.input ?? (this.load ? this.load() : config[id]?.[key] ?? this.default); },
+						cfgvalue(id) { return this.load ? this.load() : config[id]?.[key]; },
+						formvalue(id) { return this.input ?? this.cfgvalue(id) ?? this.default; },
+						async parse(id) { validated.push(id + '.' + key); },
 						getUIElement() { return { setValue: v => { this.input = v; } }; }, triggerValidation() {}
 					};
 				}
@@ -107,10 +110,10 @@ async function setup(admin = true, offline = false) {
 		widget = field.renderWidget('main', 0, await field.load());
 		return widget;
 	}
-	return { config, fields, tabs, calls, writes, parsed, map, output, openHook, saveHook: () => widget.children[2].attrs.click() };
+	return { config, fields, tabs, calls, writes, parsed, validated, map, output, openHook, saveHook: () => widget.children[2].attrs.click() };
 }
 
-test('five permanent tabs start with independent opt-in switches and hide only their contents', async () => {
+test('all five tabs and their nested options remain visible regardless of switches', async () => {
 	const { config, fields, tabs, writes, parsed, map } = await setup();
 	assert.deepEqual(Object.keys(tabs), ['cluster', 'gateway', 'interfaces', 'services', 'scripts']);
 	assert.deepEqual(tabs.gateway, ['gateway', '_gateway', '_dhcp']);
@@ -118,14 +121,12 @@ test('five permanent tabs start with independent opt-in switches and hide only t
 	assert.deepEqual(tabs.services, ['services', '_services']);
 	assert.deepEqual(tabs.scripts, ['scripts', '_MASTER', '_BACKUP']);
 	assert.equal(fields['main.mode'], undefined);
-	for (const [key, controls] of Object.entries(tabs)) {
+	for (const controls of Object.values(tabs)) {
 		const flag = fields['main.' + controls[0]];
 		assert.equal(flag.default, '0');
-		assert.equal(flag.dependency, undefined);
-		if (key !== 'cluster')
-			for (const id of controls.slice(1))
-				assert.deepEqual(fields['main.' + id].dependency, [key, '1']);
 	}
+	for (const [name, field] of Object.entries(fields))
+		assert.equal(field.dependency, undefined, name);
 	await map.parse();
 	assert.deepEqual(parsed.splice(0), ['main', 'gateway', 'gateway', 'interfaces', 'services']);
 	for (const key of ['gateway', 'interfaces', 'services', 'scripts'])
@@ -133,10 +134,9 @@ test('five permanent tabs start with independent opt-in switches and hide only t
 	config.gateway = { ipv6: '1', metric: 'invalid' };
 	config.s1.name = 'network';
 	config.managed.network = ['lan', 'missing'];
-	fields['ipv4._ipv4'].input = 'not a directive';
 	const before = structuredClone(config);
 	await map.parse();
-	assert.deepEqual(parsed, ['main']);
+	assert.deepEqual(parsed, ['main', 'gateway', 'gateway', 'interfaces', 'services']);
 	assert.deepEqual(writes, []);
 	assert.deepEqual(config, before);
 	config.main.gateway = '1';
@@ -149,7 +149,7 @@ test('five permanent tabs start with independent opt-in switches and hide only t
 	await assert.rejects(map.parse(), /Deselect/);
 });
 
-test('cluster requires only an ID and management link, disabled scripts cannot write', async () => {
+test('cluster setup allows incomplete inactive modules and explicit script saves', async () => {
 	const { config, fields, writes, parsed, map, openHook, saveHook } = await setup();
 	await openHook();
 	for (const key of ['gateway', 'interfaces', 'services', 'scripts'])
@@ -157,10 +157,12 @@ test('cluster requires only an ID and management link, disabled scripts cannot w
 	for (const sid of ['gateway', 'ipv4', 'ipv6', 'managed'])
 		delete config[sid];
 	assert.equal(fields['gateway._ipv6'].load(), '');
-	await map.parse();
-	assert.deepEqual(parsed, ['main']);
-	await saveHook();
+	await assert.rejects(map.parse(), /Save the script/);
 	assert.deepEqual(writes, []);
+	await saveHook();
+	assert.deepEqual(writes, [['/etc/routerha/master.sh', 'echo "$1"\n', 0o700]]);
+	await map.parse();
+	assert.ok(parsed.includes('main'));
 	config.main.interface = 'missing';
 	await assert.rejects(map.parse(), /heartbeat interface/);
 	config.main.cluster_id = '';
@@ -176,7 +178,7 @@ test('editor exposes admin checks, stable switches, protected choices and ordere
 	assert.deepEqual(fields['service.name'].values, ['ddns', 'uhttpd']);
 	assert.equal(fields['main.enabled'].rmempty, false);
 	assert.equal(fields['main.preempt'].rmempty, false);
-	assert.equal(fields['main.preempt_delay'].retain, true);
+	assert.equal(fields['main.preempt_delay'].default, '10');
 	assert.deepEqual(fields['service.master'].values,
 		['none', 'start', 'stop', 'restart', 'enable_start', 'enable_restart', 'disable_stop']);
 	assert.deepEqual(fields['service.master'].values, fields['service.backup'].values);
@@ -196,8 +198,38 @@ test('DHCP edits are validated together and only the intended section changes', 
 	config.ipv4.enabled = '0';
 	await map.parse();
 	assert.deepEqual(writes, [
+		['routerha', 'ipv4', 'start'],
+		['routerha', 'ipv4', 'limit', '30'],
+		['routerha', 'ipv4', 'dns', ['192.0.2.1']],
 		['routerha', 'ipv6', 'ra'],
 		['routerha', 'ipv6', 'dns', ['fd42::1']]
+	]);
+});
+
+test('inactive fields can be prepared without validating unchanged values or enabling the module', async () => {
+	const { map, config, fields, validated, writes } = await setup();
+	for (const key of ['enabled', 'gateway', 'preempt', 'services', 'interfaces'])
+		config.main[key] = '0';
+	config.ipv4.enabled = '0';
+	config.gateway.metric = 'invalid';
+	config.s1.name = 'network';
+	for (const [name, sid, value] of [['gateway.metric', 'gateway', '12'], ['gateway.ip6addr', 'gateway', 'fd42::5/64'],
+		['service.name', 's1', 'uhttpd'], ['main.preempt_delay', 'main', '15']]) {
+		await fields[name].parse(sid);
+		fields[name].input = value;
+		await fields[name].parse(sid);
+		delete fields[name].input;
+	}
+	assert.deepEqual(validated, ['gateway.metric', 'gateway.ip6addr', 's1.name', 'main.preempt_delay']);
+	fields['ipv4._ipv4'].input = 'not a directive';
+	await assert.rejects(map.parse(), /Invalid or reserved/);
+	assert.deepEqual(writes, []);
+	fields['ipv4._ipv4'].input = 'option start 55';
+	fields['gateway._ipv6'].input = 'option ra disabled';
+	await map.parse();
+	assert.deepEqual(writes, [
+		['routerha', 'ipv4', 'start', '55'],
+		['routerha', 'ipv6', 'ra', 'disabled']
 	]);
 });
 
@@ -215,8 +247,11 @@ test('invalid management and service selections are rejected before writing anyt
 	assert.deepEqual(writes, []);
 });
 
-test('the two role scripts save independently and never via UCI', async () => {
-	const { map, writes, openHook } = await setup();
+test('the two role scripts describe different execution orders and save independently outside UCI', async () => {
+	const { map, fields, writes, openHook } = await setup();
+	assert.match(fields['main._MASTER'].description, /managed interfaces.*this script.*MASTER service/);
+	assert.match(fields['main._BACKUP'].description, /this script first.*BACKUP service.*shared gateway.*Startup.*shutdown/);
+	assert.match(fields['main.scripts'].description, /15-second.*service control is off/);
 	await map.parse();
 	const master = await openHook('MASTER'), backup = await openHook('BACKUP');
 	assert.equal(master.children[0].children[0], '/etc/routerha/master.sh');
@@ -231,23 +266,26 @@ test('the two role scripts save independently and never via UCI', async () => {
 		.map(path => [path, 'echo "$1"\n', 0o700]));
 });
 
-test('inline checklist protects dependencies and exposes a way to resolve a newly protected selection', async () => {
+test('protected selections can only be unchecked, without a separate button', async () => {
 	const { map, fields, writes } = await setup();
 	const list = fields['managed.network'];
 	const rows = list.renderWidget().children;
-	const boxes = rows.map(row => row.children[0].children[0]);
+	assert.ok(rows.every(row => row.tag === 'label' && !row.children.some(c => c.tag === 'button')));
+	const boxes = rows.map(row => row.children[0]);
 	assert.deepEqual(boxes.map(box => box.attrs.value), ['lan', 'wan', 'backup', 'guest']);
 	assert.deepEqual(boxes.map(box => box.disabled), [true, false, true, false]);
 	assert.equal(boxes[1].checked, true);
 	const base = fields['main.interface'];
 	base.input = 'wan';
 	base.onchange(null, 'main', 'wan');
-	assert.equal(boxes[1].disabled, true);
+	assert.equal(boxes[1].disabled, false);
+	assert.match(rows[1].children[2].textContent, /Uncheck to remove/);
 	assert.equal(boxes[0].disabled, false);
 	await assert.rejects(map.parse(), /Deselect.*wan/);
-	const clear = rows[1].children[1];
-	assert.equal(clear.hidden, false);
-	clear.attrs.click();
+	boxes[1].checked = false;
+	boxes[1].attrs.change();
+	assert.equal(boxes[1].disabled, true);
+	assert.doesNotMatch(rows[1].children[2].textContent, /Uncheck to remove/);
 	boxes[3].checked = true;
 	await map.parse();
 	await list.parse('managed');
@@ -258,14 +296,14 @@ test('read-only views cannot fetch the script or enable protected choices', asyn
 	const { fields, calls, openHook } = await setup(false);
 	assert.equal((await openHook()).tag, 'p');
 	assert.deepEqual(calls, ['rc.list']);
-	assert.ok(fields['managed.network'].renderWidget().children.every(row => row.children[0].children[0].disabled));
+	assert.ok(fields['managed.network'].renderWidget().children.every(row => row.children[0].disabled));
 });
 
 test('unavailable checks and file reads cannot enable interfaces or overwrite the script', async () => {
 	const { fields, writes, map, openHook } = await setup(true, true);
 	assert.equal((await openHook()).tag, 'p');
 	const rows = fields['managed.network'].renderWidget().children;
-	assert.ok(rows.every(row => row.children[0].children[0].disabled));
+	assert.ok(rows.every(row => row.children[0].disabled));
 	await assert.rejects(map.parse(), /check unavailable/);
 	assert.deepEqual(writes, []);
 });

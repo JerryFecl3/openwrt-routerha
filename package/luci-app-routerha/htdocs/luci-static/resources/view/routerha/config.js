@@ -15,11 +15,9 @@ function selectable(name) {
 	return typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) && !protectedServices.has(name);
 }
 
-function scriptEditor(settings, enabled, role) {
+function scriptEditor(settings, role, description) {
 	const hookPath = '/etc/routerha/' + role.toLowerCase() + '.sh';
-	const field = settings.taboption('scripts', form.DummyValue, '_' + role, role,
-		_('Runs as root before service actions for this role. Saving this file takes effect at the next transition.'));
-	field.depends('scripts', '1');
+	const field = settings.taboption('scripts', form.DummyValue, '_' + role, role, description);
 	field.parse = async () => {};
 	field.load = () => L.hasViewPermission() ? L.resolveDefault(fs.read(hookPath), null) : null;
 	let editor, original;
@@ -35,7 +33,7 @@ function scriptEditor(settings, enabled, role) {
 		const button = E('button', {
 			'type': 'button', 'class': 'btn cbi-button-action',
 			click: ui.createHandlerFn(null, async () => {
-				if (!enabled() || !field.dirty())
+				if (!L.hasViewPermission() || !field.dirty())
 					return;
 				const value = content();
 				try {
@@ -72,10 +70,10 @@ function interfaceList(section, base, networks, protection) {
 	function refresh(link) {
 		for (const row of rows || []) {
 			const why = reason(row.name, link);
-			row.box.disabled = !!why || !L.hasViewPermission();
-			row.note.textContent = why;
-			row.label.style.opacity = row.box.disabled ? '0.6' : '';
-			row.clear.hidden = !(why && row.box.checked && L.hasViewPermission());
+			// An old selection may have become protected. Allow removing it once.
+			row.box.disabled = !L.hasViewPermission() || !protection?.[link] || (!!why && !row.box.checked);
+			row.note.textContent = why && !row.box.disabled ? why + ' · ' + _('Uncheck to remove') : why;
+			row.label.style.opacity = why || row.box.disabled ? '0.6' : '';
 		}
 	}
 	base.onchange = (ev, sid, value) => refresh(value);
@@ -83,21 +81,23 @@ function interfaceList(section, base, networks, protection) {
 		const selected = saved();
 		rows = [];
 		for (const name of new Set([...networks, ...selected])) {
-			const box = E('input', { type: 'checkbox', value: name });
+			const box = E('input', {
+				type: 'checkbox', value: name,
+				change: () => refresh(base.formvalue('main'))
+			});
 			box.checked = selected.includes(name);
 			const note = E('small', {});
 			const label = E('label', { style: 'display:flex;align-items:center;gap:.6em' }, [ box, name, note ]);
-			const clear = E('button', { type: 'button', 'class': 'btn', click: () => {
-				box.checked = false;
-				clear.hidden = true;
-			} }, [ _('Deselect') ]);
-			rows.push({ name, box, label, note, clear });
+			rows.push({ name, box, label, note });
 		}
 		refresh(uci.get('routerha', 'main', 'interface'));
-		return E('div', { style: 'display:grid;gap:.6em' }, rows.map(row =>
-			E('div', { style: 'display:flex;align-items:center;gap:1em' }, [ row.label, row.clear ])));
+		return E('div', { style: 'display:grid;gap:.6em' }, rows.map(row => row.label));
 	};
 	field.formvalue = () => rows ? rows.filter(r => r.box.checked).map(r => r.name) : saved();
+	field.changed = () => {
+		const before = saved(), after = field.formvalue();
+		return before.length !== after.length || !before.every(name => after.includes(name));
+	};
 	field.checkSelection = link => {
 		for (const name of field.formvalue()) {
 			const why = reason(name, link);
@@ -106,9 +106,9 @@ function interfaceList(section, base, networks, protection) {
 		}
 	};
 	field.parse = async sid => {
-		const before = saved(), after = field.formvalue();
-		if (before.length === after.length && before.every(name => after.includes(name)))
+		if (!field.changed())
 			return;
+		const after = field.formvalue();
 		if (after.length)
 			uci.set('routerha', sid, 'network', after);
 		else
@@ -140,6 +140,17 @@ function required(section, type, key, label, description) {
 	const option = section.option(type, key, label, description);
 	option.rmempty = false;
 	return option;
+}
+
+// An inactive feature can be configured in advance. Don't revalidate stale
+// inputs while saving a different tab unless the user edited them.
+function changed(field, sid) {
+	return (field.formvalue(sid) ?? '') !== (field.cfgvalue(sid) ?? field.default ?? '');
+}
+
+function validateOnUse(field, active) {
+	const parse = field.parse.bind(field);
+	field.parse = sid => active() || changed(field, sid) ? parse(sid) : Promise.resolve();
 }
 
 return view.extend({
@@ -183,12 +194,7 @@ return view.extend({
 		}
 
 		function content(key, id, ...args) {
-			const field = settings.taboption(key, form.SectionValue, '_' + id, ...args);
-			field.depends(key, '1');
-			// SectionValue delegates even when hidden. Preserve all inactive UCI values.
-			const parse = field.parse.bind(field);
-			field.parse = sid => enabled(key) ? parse(sid) : Promise.resolve();
-			return field.subsection;
+			return settings.taboption(key, form.SectionValue, '_' + id, ...args).subsection;
 		}
 
 		const main = tab('cluster', _('Cluster settings'), 'enabled', _('Enable RouterHA'),
@@ -209,12 +215,11 @@ return view.extend({
 		const priority = required(main, form.Value, 'priority', _('Priority'), _('Higher values take precedence.'));
 		priority.datatype = 'range(1,254)';
 		priority.default = '100';
-		required(main, form.Flag, 'preempt', _('Preemption'));
+		const preempt = required(main, form.Flag, 'preempt', _('Preemption'));
 		const delay = required(main, form.Value, 'preempt_delay', _('Preemption delay (seconds)'));
 		delay.default = '10';
 		delay.datatype = 'range(0,3600)';
-		delay.depends('preempt', '1');
-		delay.retain = true;
+		validateOnUse(delay, () => preempt.formvalue('main') === '1');
 
 		tab('gateway', _('Shared gateway'), 'gateway', _('Enable shared gateway'),
 			_('Disable DHCP and RA on the management interface before enabling the shared gateway.'));
@@ -230,22 +235,20 @@ return view.extend({
 		const metric = required(gateway, form.Value, 'metric', _('Route metric'));
 		metric.default = '10';
 		metric.datatype = 'range(0,65535)';
+		for (const field of [ip, mac, metric])
+			validateOnUse(field, () => enabled('gateway'));
 		const server = content('gateway', 'dhcp', form.NamedSection, 'ipv4', 'dhcp', _('DHCPv4'),
 			_('Enter one UCI option or list per line. Settings are retained when disabled. The shared interface and service switches are managed automatically.'));
 		const ipv4 = required(server, form.Flag, 'enabled', _('Enable DHCPv4 on the shared gateway'));
 		const v4 = fragment(server, 'ipv4', _('DHCPv4 options'));
-		v4.depends('enabled', '1');
-		v4.retain = true;
 
 		const ipv6 = required(gateway, form.Flag, 'ipv6', _('Enable shared IPv6 and RA settings'));
 		const ip6 = gateway.option(form.Value, 'ip6addr', _('Static IPv6 ULA / prefix'));
 		ip6.placeholder = 'fd42:100::1/64';
 		ip6.datatype = 'and(cidr6,ip6ula)';
-		ip6.depends('ipv6', '1');
-		ip6.retain = true;
+		const useIPv6 = () => enabled('gateway') && ipv6.formvalue('gateway') === '1';
+		validateOnUse(ip6, useIPv6);
 		const v6 = fragment(gateway, 'ipv6', _('IPv6, RA and DHCPv6 options'));
-		v6.depends('ipv6', '1');
-		v6.retain = true;
 
 		tab('interfaces', _('Interface control'), 'interfaces', _('Enable interface control'));
 		const managed = content('interfaces', 'managed', form.NamedSection, 'managed', 'interface');
@@ -259,6 +262,7 @@ return view.extend({
 		for (const name of Object.keys(services).filter(selectable).sort())
 			service.value(name);
 		service.validate = (sid, value) => selectable(value) || _('Invalid or protected service');
+		validateOnUse(service, () => enabled('services'));
 		for (const key of [ 'master', 'backup' ]) {
 			const action = required(table, form.ListValue, key, key.toUpperCase());
 			action.default = 'none';
@@ -271,8 +275,14 @@ return view.extend({
 			action.value('disable_stop', _('Disable and stop'));
 		}
 
-		tab('scripts', _('Advanced scripts'), 'scripts', _('Enable role scripts'));
-		const scripts = ['MASTER', 'BACKUP'].map(role => scriptEditor(settings, () => enabled('scripts'), role));
+		tab('scripts', _('Advanced scripts'), 'scripts', _('Enable role scripts'),
+			_('Scripts run as root with a 15-second timeout, even if service control is off. Saving a script or running a health check does not execute it.'));
+		const scripts = [
+			scriptEditor(settings, 'MASTER',
+				_('On promotion, RouterHA handles the shared gateway and managed interfaces, runs this script, then performs the MASTER service actions.')),
+			scriptEditor(settings, 'BACKUP',
+				_('On demotion, RouterHA runs this script first, then performs the BACKUP service actions and releases the managed interfaces and shared gateway. Startup and normal shutdown also follow this sequence.'))
+		];
 
 		const parse = map.parse.bind(map);
 		map.parse = async () => {
@@ -280,38 +290,35 @@ return view.extend({
 				throw new TypeError(_('Set the cluster ID before enabling RouterHA.'));
 			if (enabled('cluster') && !networks.includes(base.formvalue('main')))
 				throw new TypeError(_('Choose an existing management and heartbeat interface.'));
-			if (enabled('interfaces'))
+			if (enabled('interfaces') || interfaces.changed())
 				interfaces.checkSelection(base.formvalue('main'));
-			if (enabled('scripts') && scripts.some(field => field.dirty()))
+			if (scripts.some(field => field.dirty()))
 				throw new TypeError(_('Save the script separately before saving the configuration.'));
-			if (enabled('services')) {
-				const names = table.cfgsections().map(sid => service.formvalue(sid)).filter(Boolean);
+			const serviceIds = table.cfgsections();
+			if (enabled('services') || serviceIds.some(sid => changed(service, sid))) {
+				const names = serviceIds.map(sid => service.formvalue(sid)).filter(Boolean);
 				if (!names.every(selectable))
 					throw new TypeError(_('Invalid or protected service'));
 				if (new Set(names).size !== names.length)
 					throw new TypeError(_('Select each service only once.'));
 			}
 
-			let a, b;
-			if (enabled('gateway')) {
-				if (!ip.formvalue('gateway') || !mac.formvalue('gateway'))
-					throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling the shared gateway.'));
-				if (ipv4.formvalue('ipv4') === '1')
-					a = dhcp.parse(v4.formvalue('ipv4'), 'IPv4');
-				if (ipv6.formvalue('gateway') === '1') {
-					if (!ip6.formvalue('gateway'))
-						throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
-					b = dhcp.parse(v6.formvalue('gateway'), 'IPv6');
-				}
-				if (a && b && Object.keys(a).some(key => key in b))
-					throw new TypeError(_('An option cannot be set in both DHCP editors at once.'));
-			}
+			if (enabled('gateway') && (!ip.formvalue('gateway') || !mac.formvalue('gateway')))
+				throw new TypeError(_('Set the shared IPv4 address and shared MAC before enabling the shared gateway.'));
+			if (useIPv6() && !ip6.formvalue('gateway'))
+				throw new TypeError(_('A static ULA with prefix is required for shared IPv6.'));
+			const active4 = enabled('gateway') && ipv4.formvalue('ipv4') === '1';
+			const active6 = useIPv6();
+			const options4 = active4 || changed(v4, 'ipv4') ? dhcp.parse(v4.formvalue('ipv4'), 'IPv4') : null;
+			const options6 = active6 || changed(v6, 'gateway') ? dhcp.parse(v6.formvalue('gateway'), 'IPv6') : null;
+			if (active4 && active6 && Object.keys(options4).some(key => key in options6))
+				throw new TypeError(_('An option cannot be set in both DHCP editors at once.'));
 
 			await parse();
-			if (a)
-				dhcp.update(uci, 'ipv4', a);
-			if (b)
-				dhcp.update(uci, 'ipv6', b);
+			if (options4)
+				dhcp.update(uci, 'ipv4', options4);
+			if (options6)
+				dhcp.update(uci, 'ipv6', options6);
 		};
 
 		return E('div', {}, [

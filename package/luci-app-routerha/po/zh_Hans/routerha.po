@@ -243,8 +243,8 @@ msgstr "每个服务只能选择一次。"
 msgid "An option cannot be set in both DHCP editors at once."
 msgstr "两个 DHCP 编辑区不能同时设置同名选项。"
 
-msgid "Deselect"
-msgstr "取消勾选"
+msgid "Uncheck to remove"
+msgstr "仅可取消勾选"
 
 msgid "Protected dependency or shared device"
 msgstr "受保护的依赖或共用设备"
@@ -261,8 +261,14 @@ msgstr "请先单独保存补充脚本，再保存配置。"
 msgid "Manage RouterHA and its role scripts"
 msgstr "管理 RouterHA 和主备脚本"
 
-msgid "Runs as root before service actions for this role. Saving this file takes effect at the next transition."
-msgstr "脚本由 root 在对应的服务动作之前执行。单独保存后，下次切换生效。"
+msgid "Scripts run as root with a 15-second timeout, even if service control is off. Saving a script or running a health check does not execute it."
+msgstr "启用后，脚本以 root 身份运行，超时 15 秒。无需启用服务控制。保存脚本和日常巡检均不会执行脚本。"
+
+msgid "On promotion, RouterHA handles the shared gateway and managed interfaces, runs this script, then performs the MASTER service actions."
+msgstr "切主时，先处理共享网关和受控接口，再执行此脚本，最后执行服务的切主动作。"
+
+msgid "On demotion, RouterHA runs this script first, then performs the BACKUP service actions and releases the managed interfaces and shared gateway. Startup and normal shutdown also follow this sequence."
+msgstr "切备时，先执行此脚本，再执行服务的切备动作，最后关闭受控接口并释放共享网关。RouterHA 启动和正常停止时也按切备处理。"
 
 msgid "Cluster settings"
 msgstr "集群设置"

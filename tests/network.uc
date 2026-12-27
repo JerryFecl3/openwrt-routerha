@@ -2,6 +2,30 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import { protection, applicable, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
+import { fdbAction } from '../package/routerha/files/usr/share/routerha/netpath.uc';
+
+// Typical bridge -j output: DSA may also report a separate hardware filter.
+const spec = { bridge: 'br0', vlan: 1, mac: '02:00:00:00:01:01' };
+const learned = { master: 'br0', ifname: 'uplink', mac: spec.mac, vlan: 1, flags: [], state: '' };
+const local = { ...learned, ifname: 'br0', state: 'permanent' };
+const other = [
+	{ mac: spec.mac, ifname: 'br0', flags: [ 'self' ], state: 'permanent' },
+	{ ...learned, master: 'br1' }, { ...learned, mac: '02:00:00:00:01:02' },
+	{ ...learned, vlan: 2, state: 'static' }
+];
+assert(fdbAction(other, spec) == 'add');
+assert(fdbAction([ ...other, local ], spec) == 'reuse');
+assert(fdbAction([ ...other, learned ], spec) == 'replace');
+assert(fdbAction([ ...other, { ...learned, flags: [ 'offload' ] } ], spec) == 'replace');
+for (let state in [ 'static', 'permanent', 'unknown', null ])
+	assert(fdbAction([ { ...learned, state } ], spec) == 'conflict');
+for (let flags in [ [ 'extern_learn' ], [ 'sticky' ], [ 'offload', 'locked' ], null ])
+	assert(fdbAction([ { ...learned, flags } ], spec) == 'conflict');
+let untagged = { ...spec, vlan: null };
+let plain = { ...learned };
+delete plain.vlan;
+assert(fdbAction([ plain ], untagged) == 'replace');
+assert(fdbAction([ plain, ...other ], untagged) == 'conflict');
 
 let dir = '/tmp/routerha-uci-' + clock(true)[1];
 assert(fs.mkdir(dir, 0700));

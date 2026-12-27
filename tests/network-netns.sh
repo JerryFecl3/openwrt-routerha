@@ -65,7 +65,10 @@ if (ARGV[2] == 'staged') {
 if (!length(errors))
 	errors = apply(ARGV[1] == 'cleanup' ? {} : cfg, ARGV[0], ARGV[1]);
 printf('%s %s %J\n', ARGV[0], ARGV[1], errors);
-assert(!length(errors));
+if (ARGV[2] == 'conflict')
+	assert(length(errors) == 1 && index(errors[0], 'FDB') >= 0);
+else
+	assert(!length(errors));
 UC
 
 unshare --user --map-root-user --mount --pid --fork --net bash -es -- "$r" <<'NS'
@@ -81,7 +84,7 @@ for d in null random zero urandom; do
 done
 ip link set lo up
 ip link add simwan type dummy
-ip link add simlan type dummy
+ip link add simlan type veth peer name upstream
 
 ow() { chroot "$r" "$@"; }
 check() { ow /usr/bin/ucode /tmp/check-network.uc "$@"; }
@@ -114,9 +117,20 @@ check BACKUP switch
 backup
 ip -4 rule show | grep >/dev/null 'lookup 29026'
 check BACKUP repair
+
+# Learn the old MASTER's source MAC on the uplink before taking it over.
+mac=02:00:00:01:02:03
+ip link set upstream address "$mac"
+ip link set upstream up
+ip address replace 198.18.0.2/24 dev upstream
+ow arping -q -U -c 1 -I upstream -s 198.18.0.2 198.18.0.2
+ip link set upstream address 02:00:00:01:02:04
+ow bridge fdb show | grep -E "^$mac dev simlan vlan 1 master br0 *$"
 check MASTER switch
 shared
 local_fdb
+if ow bridge fdb show | grep "$mac dev simlan vlan 1 master br0"; then exit 1; fi
+grep -q '"fdb"' "$r/tmp/run/routerha/network.json"
 wan
 if backup; then exit 1; fi
 ip -4 route get 192.0.2.5 from 192.0.2.241 | grep >/dev/null 'dev br0.1'
@@ -156,8 +170,43 @@ if local_fdb || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
 test "$(ow uci get network.wan.auto)" = 0
 test "$(ow uci get network.wan.disabled)" = 1
 
+# Never overwrite a manually pinned port. Retry the same MASTER after
+# the pin is removed and a learned record reappears, without demotion.
+ow bridge fdb add "$mac" dev simlan master static vlan 1
+check MASTER switch conflict
+ow bridge fdb show | grep "$mac dev simlan vlan 1 master br0 static"
+if grep -q '"fdb"' "$r/tmp/run/routerha/network.json"; then exit 1; fi
+ow bridge fdb del "$mac" dev simlan master static vlan 1
+ow bridge fdb add "$mac" dev simlan master dynamic vlan 1
+check MASTER repair
+local_fdb
+check BACKUP switch
+if local_fdb; then exit 1; fi
+
+# Inject a last frame's learned entry between the initial dump and add.
+# Only this disposable rootfs sees the wrapper, and both writes hit the kernel.
+mv "$r/usr/sbin/bridge" "$r/usr/sbin/bridge.real"
+cat > "$r/usr/sbin/bridge" <<'BRIDGE'
+#!/bin/sh
+if [ "$1 $2" = 'fdb add' ]; then
+	/usr/sbin/bridge.real fdb add "$3" dev simlan master dynamic vlan 1 || exit 1
+	touch /tmp/late-learning
+fi
+exec /usr/sbin/bridge.real "$@"
+BRIDGE
+chmod 755 "$r/usr/sbin/bridge"
+check MASTER switch
+test -e "$r/tmp/late-learning"
+mv "$r/usr/sbin/bridge.real" "$r/usr/sbin/bridge"
+local_fdb
+# An operator replaced our entry while MASTER. Don't delete their replacement.
+ow bridge fdb replace "$mac" dev simlan master static vlan 1
+check BACKUP switch
+ow bridge fdb show | grep "$mac dev simlan vlan 1 master br0 static"
+ow bridge fdb del "$mac" dev simlan master static vlan 1
+
 # An existing user-owned local FDB entry must survive both role changes.
-ow bridge fdb add 02:00:00:01:02:03 dev br0 self local vlan 1
+ow bridge fdb add "$mac" dev br0 self local vlan 1
 check MASTER switch
 check BACKUP switch
 local_fdb

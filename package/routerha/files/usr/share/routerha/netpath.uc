@@ -120,7 +120,7 @@ export function routes(cfg, backup, state, save) {
 
 function fdb(op, spec) {
 	let args = [ 'bridge', 'fdb', op, spec.mac, 'dev', spec.bridge, 'self', 'local' ];
-	if (spec.vlan)
+	if (spec.vlan != null)
 		push(args, 'vlan', '' + spec.vlan);
 	run(args);
 }
@@ -157,6 +157,39 @@ export function addressState(gateway) {
 	return result;
 }
 
+// Hardware offload does not change ownership. Treat any other flags (e.g.
+// sticky or extern_learn) and unknown output formats as protected.
+function ordinaryFlags(r) {
+	return type(r.flags) == 'array' && !length(filter(r.flags, flag => flag !== 'offload'));
+}
+
+// The bridge FDB is keyed by MAC and VID across all member ports. Ignore
+// the device's separate "self" filter, including the one macvlan creates.
+function localEntry(entries, spec) {
+	return length(filter(entries, r => r.master == spec.bridge && r.ifname == spec.bridge &&
+		r.mac == spec.mac && r.vlan === spec.vlan && r.state === 'permanent' && ordinaryFlags(r)));
+}
+
+export function fdbAction(entries, spec) {
+	if (localEntry(entries, spec))
+		return 'reuse';
+
+	let op = 'add';
+	for (let r in entries) {
+		if (r.master != spec.bridge || r.mac != spec.mac)
+			continue;
+		if (spec.vlan != null && r.vlan !== spec.vlan)
+			continue;
+		// No VID on the command line can affect every bridge VLAN. Never
+		// replace a different VID, static pin or externally managed record.
+		if (r.vlan !== spec.vlan || !r.ifname || r.ifname == spec.bridge ||
+		    (r.state !== '' && r.state !== 'dynamic') || !ordinaryFlags(r))
+			return 'conflict';
+		op = 'replace';
+	}
+	return op;
+}
+
 export function forwarding(cfg, state, save) {
 	let next;
 	if (cfg) {
@@ -175,28 +208,44 @@ export function forwarding(cfg, state, save) {
 	if (!old && !next)
 		return;
 
-	// Ignore macvlan's implicit "self" unicast filter. Only a permanent
-	// bridge-local entry handles VLAN-aware switching on affected DSA ports.
 	let entries = query('bridge -j fdb show');
-	function present(spec) {
-		return length(filter(entries, r => r.mac == spec.mac && r.ifname == spec.bridge &&
-			r.master == spec.bridge && r.state == 'permanent' && r.vlan == spec.vlan));
-	}
 	if (old) {
-		if (present(old)) {
+		if (localEntry(entries, old)) {
 			if (next && old.bridge == next.bridge && old.vlan == next.vlan && old.mac == next.mac)
 				return;
 			fdb('del', old);
+			if (next)
+				entries = query('bridge -j fdb show');
 		}
 		delete state.fdb;
 		save();
 	}
 
-	if (next && !present(next)) {
-		fdb('add', next);
-		state.fdb = next;
-		save();
+	if (!next)
+		return;
+
+	// A final data frame from the old MASTER can teach the uplink its MAC
+	// between inspection and add. Reclassify once rather than blindly replace.
+	let op = fdbAction(entries, next);
+	if (op == 'add') {
+		try { fdb('add', next); }
+		catch (err) {
+			op = fdbAction(query('bridge -j fdb show'), next);
+			if (op == 'add')
+				die(err.message);
+		}
 	}
+	if (op == 'reuse')
+		return;
+	if (op == 'conflict')
+		die('已保留冲突的静态或受保护 FDB 表项 ' + next.bridge + ' ' + next.mac +
+			(next.vlan != null ? ' VLAN ' + next.vlan : ''));
+	if (op == 'replace')
+		fdb('replace', next);
+	if (!localEntry(query('bridge -j fdb show'), next))
+		die('未确认本地 FDB 表项 ' + next.bridge + ' ' + next.mac);
+	state.fdb = next;
+	save();
 }
 
 export function announce(cfg) {

@@ -66,6 +66,7 @@ function bind(name, device) {
 bind('management', '@lan');
 bind('backup', '@management');
 bind('alias', '@backup');
+bind('standby', '@ha_backup');
 bind('port', 'eth0');
 bind('sibling', 'eth0.20');
 bind('other', 'br-lan.20');
@@ -79,7 +80,7 @@ topology.set('network','bridge','name','br-lan');
 topology.set('network','bridge','ports',['eth0.10','eth1']);
 let guard = protection(topology, { runtime: { device:'eth1' } });
 let blocked = guard('management');
-for (let n in ['management','lan','backup','alias','port','same','lo_user','lan_share','loopback'])
+for (let n in ['management','lan','backup','alias','port','same','lo_user','lan_share','ha_backup','standby','loopback'])
 	assert(blocked[n], 'missing protection for ' + n);
 for (let n in ['wan','wan6','sibling','other','cycle1'])
 	assert(!blocked[n], 'overprotection of ' + n);
@@ -94,6 +95,9 @@ let changing = fresh();
 assert(!length(applicable(changing, cfg, []).networks));
 fs.unlink(dir + '/routerha');
 assert(!length(conflicts(c, false)));
+c.set('network', 'ha_backup', 'interface');
+assert(length(conflicts(c, false)));
+c = fresh();
 c.set('network', 'lan_share', 'interface');
 assert(length(conflicts(c, false)));
 c.set('network', 'lan_share', 'routerha_managed', '1');

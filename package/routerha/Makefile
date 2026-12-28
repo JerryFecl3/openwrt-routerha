@@ -24,7 +24,7 @@ endef
 define Package/routerha/install
 	$(CP) ./files/. $(1)/
 	$(INSTALL_DATA) ../../LICENSE $(1)/usr/share/routerha/LICENSE
-	chmod 0755 $(1)/etc/init.d/routerha
+	chmod 0755 $(1)/etc/init.d/routerha $(1)/lib/netifd/proto/rhabackup.sh
 	chmod 0700 $(1)/etc/routerha
 	chmod 0600 $(1)/etc/config/routerha $(1)/etc/routerha/master.sh $(1)/etc/routerha/backup.sh
 	chmod 0644 $(1)/usr/share/routerha/*.uc

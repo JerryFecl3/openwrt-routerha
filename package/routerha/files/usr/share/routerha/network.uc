@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as ubus from 'ubus';
 import { cursor } from 'uci';
 import { applicable, conflicts, stage } from './netconfig.uc';
-import { routes, links, ownedLink, addressState, forwarding, announce } from './netpath.uc';
+import { BACKUP_METRIC, backupDefaults, retireDefault, routes, links, ownedLink, addressState, forwarding, announce } from './netpath.uc';
 
 const OWNER = '/etc/routerha/network-owner';
 const JOURNAL = '/var/run/routerha/network.json';
@@ -54,8 +54,8 @@ export function inspect(cfg) {
 	}
 }
 
-function call(bus, name, method, optional) {
-	let result = bus.call(name, method, {});
+function call(bus, name, method, optional, args) {
+	let result = bus.call(name, method, args ?? {});
 	let code = ubus.error(true);
 	if (code && !(optional && code == ubus.STATUS_NOT_FOUND))
 		die(name + ' ' + method + ' 失败 ' + code);
@@ -64,6 +64,67 @@ function call(bus, name, method, optional) {
 
 function status(bus, name) {
 	return call(bus, 'network.interface.' + name, 'status', true);
+}
+
+// Query the permanent object. A direct status call can race removal
+// between ubus name lookup and invocation, returning STATUS_TIMEOUT.
+function backupStatus(bus) {
+	let dump = call(bus, 'network.interface', 'dump');
+	if (type(dump?.interface) != 'array')
+		die('无法核实 ha_backup 状态');
+	for (let info in dump.interface)
+		if (info.interface == 'ha_backup')
+			return info;
+	return null;
+}
+
+function backupReady(info, spec) {
+	return info?.up && info.dynamic && info.proto == 'rhabackup' &&
+		info.l3_device == spec.device && info.metric == BACKUP_METRIC &&
+		info['dns-server']?.[0] == spec.via && info.route?.[0]?.nexthop == spec.via &&
+		info.route[0].target == '0.0.0.0' && info.route[0].mask == 0 &&
+		length(filter(backupDefaults(), r => r.dev == spec.device && r.gateway == spec.via && r.protocol == 4));
+}
+
+// netifd owns both the route and DNS. Its remove operation is asynchronous.
+function backupInterface(bus, cfg, state, save) {
+	retireDefault(state, save);
+	let old = state.alias, info = backupStatus(bus);
+	let next = cfg ? { base: cfg.interface, device: cfg.device, via: split(cfg.gateway.ipaddr, '/')[0] } : null;
+	if (info) {
+		if (!old || !info.dynamic || info.proto != 'rhabackup')
+			die('无法确认 ha_backup 归属，已保留原接口');
+		if (next && old.base == next.base && old.device == next.device && old.via == next.via &&
+		    backupReady(info, next))
+			return;
+		call(bus, 'network.interface.ha_backup', 'remove');
+		for (let n = 0; n < 40 && backupStatus(bus); n++)
+			sleep(50);
+		if (backupStatus(bus))
+			die('等待 ha_backup 释放超时');
+	}
+	if (old) {
+		delete state.alias;
+		save();
+	}
+	if (!next)
+		return;
+	if (!call(bus, 'network', 'get_proto_handlers')?.rhabackup)
+		die('netifd 未加载 rhabackup 协议');
+	if (length(backupDefaults()))
+		die('默认路由 Metric ' + BACKUP_METRIC + ' 已被占用，未创建 ha_backup');
+	state.alias = next;
+	save();
+	call(bus, 'network', 'add_dynamic', false, {
+		name: 'ha_backup', proto: 'rhabackup', device: '@' + next.base,
+		next_hop: next.via, metric: BACKUP_METRIC, delegate: false
+	});
+	for (let n = 0; n < 40; n++) {
+		if (backupReady(backupStatus(bus), next))
+			return;
+		sleep(50);
+	}
+	die('ha_backup 的默认路由或 DNS 未就绪');
 }
 
 function activate(bus, name) {
@@ -272,7 +333,8 @@ function reconcile(cfg, role, mode, errors) {
 	if (master) {
 		if (rebuild)
 			release(bus, previous);
-		attempt(errors, () => routes(cfg, false, state, save));
+		backupInterface(bus, null, state, save);
+		attempt(errors, () => routes(cfg, state, save));
 	}
 	else {
 		if (mode == 'switch')
@@ -318,7 +380,8 @@ function reconcile(cfg, role, mode, errors) {
 				attempt(errors, () => activate(bus, name));
 	}
 	else {
-		attempt(errors, () => routes(cleanup ? null : cfg, !cleanup, state, save));
+		attempt(errors, () => routes(cleanup ? null : cfg, state, save));
+		attempt(errors, () => backupInterface(bus, cleanup ? null : cfg, state, save));
 	}
 
 	for (let name in [ 'firewall', 'dhcp' ]) {

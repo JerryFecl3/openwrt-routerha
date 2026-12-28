@@ -332,7 +332,7 @@ return view.extend({
 		]);
 		const map = new form.Map('routerha', title, checks);
 		const networks = uci.sections('network', 'interface')
-			.filter(s => s.device !== 'lo' && ![ 'lo', 'loopback', 'lan_share' ].includes(s['.name']))
+			.filter(s => s.device !== 'lo' && ![ 'lo', 'loopback', 'lan_share', 'ha_backup' ].includes(s['.name']))
 			.map(s => s['.name']);
 		// Keep missing interfaces visible. A save must never silently reassign the management link.
 		const addNetworks = (option, saved) => {

@@ -10,6 +10,8 @@ cp -a "$src" "$work/root"
 r=$work/root
 mkdir -p "$r/usr/share/routerha" "$r/tmp/run/routerha" "$r/etc/routerha" "$r"/{proc,sys,dev}
 cp package/routerha/files/usr/share/routerha/net*.uc "$r/usr/share/routerha/"
+cp package/routerha/files/lib/netifd/proto/rhabackup.sh "$r/lib/netifd/proto/"
+mkdir -p "$r/tmp/resolv.conf.d"
 # This test runs ubusd and netifd without procd, hotplug, dnsmasq or odhcpd.
 rm -f "$r/etc/init.d/odhcpd" "$r/etc/init.d/dnsmasq"
 cat > "$r/etc/config/network" <<'CFG'
@@ -65,7 +67,9 @@ if (ARGV[2] == 'staged') {
 if (!length(errors))
 	errors = apply(ARGV[1] == 'cleanup' ? {} : cfg, ARGV[0], ARGV[1]);
 printf('%s %s %J\n', ARGV[0], ARGV[1], errors);
-if (ARGV[2] == 'conflict')
+if (ARGV[2] == 'reserved')
+	assert(length(errors) == 1 && index(errors[0], 'ha_backup') >= 0);
+else if (ARGV[2] == 'conflict')
 	assert(length(errors) == 1 && index(errors[0], 'FDB') >= 0);
 else
 	assert(!length(errors));
@@ -91,6 +95,10 @@ check() { ow /usr/bin/ucode /tmp/check-network.uc "$@"; }
 shared() { ip -4 -o addr show dev ha-lan | grep >/dev/null '192.0.2.1/24'; }
 local_fdb() { ow bridge fdb show | grep >/dev/null '02:00:00:01:02:03 dev br0 vlan 1 master br0 permanent'; }
 backup() { ip -4 route show default | grep >/dev/null 'via 192.0.2.1 dev br0.1'; }
+dns() { grep -qs '^nameserver 192.0.2.1$' "$r/tmp/resolv.conf.d/resolv.conf.auto"; }
+absent() {
+	if backup || dns || ow ubus list | grep -qx network.interface.ha_backup; then exit 1; fi
+}
 wan() { ip -4 -o addr show dev simwan | grep >/dev/null '198.51.100.241/24'; }
 chroot "$r" /sbin/ubusd &
 sleep .2
@@ -113,8 +121,23 @@ if ow uci -q get network.lan_share; then exit 1; fi
 mv "$r/tmp/dhcp" "$r/etc/config/dhcp"
 mv "$r/tmp/firewall" "$r/etc/config/firewall"
 
+# Simulate the recorded proto 245 route left by an older BACKUP.
+mkdir -p "$r/tmp/run/routerha"
+echo '{"backup":{"device":"br0.1","via":"192.0.2.1"}}' >"$r/tmp/run/routerha/network.json"
+ip -4 route add default via 192.0.2.1 dev br0.1 metric 29025 proto 245
+ip -4 route add default via 192.0.2.23 dev br0.1 metric 20
 check BACKUP switch
 backup
+dns
+if ow uci -q get network.ha_backup; then exit 1; fi
+ip -4 route show default | grep 'via 192.0.2.23'
+ip -4 route show default | grep 'via 192.0.2.1 dev br0.1 proto static'
+ow ubus call network.interface.ha_backup remove
+sleep .2
+absent
+check BACKUP repair
+backup
+dns
 ip -4 rule show | grep >/dev/null 'lookup 29026'
 check BACKUP repair
 
@@ -132,7 +155,8 @@ local_fdb
 if ow bridge fdb show | grep "$mac dev simlan vlan 1 master br0"; then exit 1; fi
 grep -q '"fdb"' "$r/tmp/run/routerha/network.json"
 wan
-if backup; then exit 1; fi
+absent
+ip -4 route del default via 192.0.2.23 dev br0.1 metric 20
 ip -4 route get 192.0.2.5 from 192.0.2.241 | grep >/dev/null 'dev br0.1'
 ow ubus call network.interface.wan down
 ow uci set network.lan_share.metric=500
@@ -224,11 +248,48 @@ check MASTER switch
 kill -KILL "$netifd_pid"
 wait "$netifd_pid" 2>/dev/null || :
 chroot "$r" /sbin/netifd -S -h /bin/true &
+netifd_pid=$!
 sleep .6
 check MASTER repair
 shared
 local_fdb
 if wan; then exit 1; fi
 check BACKUP switch
+kill -TERM "$netifd_pid"
+wait "$netifd_pid" || :
+sleep .3
+chroot "$r" /sbin/netifd -S -h /bin/true &
+sleep .7
+check BACKUP repair
+backup
+dns
 check BACKUP cleanup
+absent
+
+# An unrelated route with the reserved metric must not be replaced.
+ip -4 route add default via 192.0.2.23 dev br0.1 metric 29025
+check BACKUP switch reserved
+absent
+ip -4 route del default via 192.0.2.23 dev br0.1 metric 29025
+# A foreign dynamic alias must also survive attempted activation.
+ow ubus call network add_dynamic '{"name":"ha_backup","device":"@lan","proto":"none"}'
+sleep .2
+check BACKUP repair reserved
+ow ubus call network.interface.ha_backup status | grep '"proto": "none"'
+ow ubus call network.interface.ha_backup remove
+sleep .2
+check BACKUP cleanup
+absent
+
+# Exercise asynchronous disappearance of the dynamic ubus object.
+ip link set upstream up
+for cycle in {1..5}; do
+	check BACKUP switch
+	backup
+	dns
+	check MASTER switch
+	absent
+done
+check BACKUP cleanup
+absent
 NS

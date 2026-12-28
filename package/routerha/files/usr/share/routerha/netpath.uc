@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 
 const PROTO = '245';
-const METRIC = 29025;
+export const BACKUP_METRIC = 29025;
 
 function query(command) {
 	// Only constant, read-only commands are passed to popen.
@@ -34,43 +34,28 @@ function rule(op, spec) {
 		'to', spec.subnet, 'lookup', '' + spec.id, 'protocol', PROTO ]);
 }
 
-function defaultRoute(op, spec) {
-	run([ 'ip', '-4', 'route', op, 'default', 'via', spec.via, 'dev', spec.device,
-		'metric', '' + METRIC, 'proto', PROTO ]);
+export function backupDefaults() {
+	return filter(query('ip -4 -j -N route show default'), r => r.dst == 'default' && r.metric == BACKUP_METRIC);
 }
 
-function syncDefault(cfg, routes, state, save) {
+// Only retire a pre-r10 route if the private journal and kernel both agree.
+export function retireDefault(state, save) {
 	let old = state.backup;
-	if (old) {
-		let found = filter(routes, r => r.dst == 'default' && (r.table == null || r.table == 254) &&
-			r.gateway == old.via && r.dev == old.device && r.metric == METRIC && r.protocol == PROTO);
-		if (length(found)) {
-			if (cfg && old.device == cfg.device && old.via == split(cfg.gateway.ipaddr, '/')[0])
-				return;
-			defaultRoute('del', old);
-		}
-		delete state.backup;
-		save();
-	}
-
-	if (cfg) {
-		let next = { device: cfg.device, via: split(cfg.gateway.ipaddr, '/')[0] };
-		defaultRoute('add', next);
-		state.backup = next;
-		save();
-	}
+	if (!old)
+		return;
+	if (length(filter(backupDefaults(), r => r.gateway == old.via && r.dev == old.device && r.protocol == PROTO)))
+		run([ 'ip', '-4', 'route', 'del', 'default', 'via', old.via, 'dev', old.device,
+			'metric', '' + BACKUP_METRIC, 'proto', PROTO ]);
+	delete state.backup;
+	save();
 }
 
-export function routes(cfg, backup, state, save) {
-	if (!cfg && !state.backup && !state.policy)
+export function routes(cfg, state, save) {
+	if (!cfg && !state.policy)
 		return;
 
 	let entries = query('ip -4 -j -N route show table all');
 	let rules = query('ip -4 -j -N rule show');
-
-	// Release the backup next hop before the shared IP becomes local.
-	if (!backup)
-		syncDefault(null, entries, state, save);
 
 	let old = state.policy;
 	if (old) {
@@ -113,9 +98,6 @@ export function routes(cfg, backup, state, save) {
 		save();
 		rule('add', next);
 	}
-
-	if (backup)
-		syncDefault(cfg, entries, state, save);
 }
 
 function fdb(op, spec) {

@@ -28,6 +28,17 @@ def stable(node, role):
     return data
 
 
+def check_backup(master, backup):
+    master.run('! ubus list | grep -qx network.interface.ha_backup && '
+               '! grep -qs "^nameserver 192.0.2.1$" /tmp/resolv.conf.d/resolv.conf.auto && '
+               '! ip -4 route show default | grep 192.0.2.1')
+    info = backup.json('ubus call network.interface.ha_backup status')
+    assert info['dynamic'] and info['up'] and info['proto'] == 'rhabackup'
+    assert info['dns-server'] == ['192.0.2.1'] and not info['ipv4-address'] and not info['ipv6-address']
+    backup.run('! uci -q get network.ha_backup && ip -4 route show default | grep -F 192.0.2.1 && '
+               'grep -q "^nameserver 192.0.2.1$" /tmp/resolv.conf.d/resolv.conf.auto')
+
+
 def check_dhcp(a, b):
     try:
         b.run('udhcpc -f -n -q -t 4 -T 2 -i eth0 -s /bin/true')
@@ -111,7 +122,12 @@ def test_pair(a, b):
         assert len(status(node)['peers']) == 1
     b.run('ping -c 1 -W 3 192.0.2.1 && ping -c 1 -W 3 192.0.2.9')
     a.run('ip -6 addr show dev ha-lan | grep -F fd42:100::1/64')
-    b.run('ip -4 route show default | grep -F 192.0.2.1')
+    check_backup(a, b)
+    a.run("uci add_list dhcp.@dnsmasq[0].address='/rha-lab.example/93.184.216.34' && "
+          "uci commit dhcp && /etc/init.d/dnsmasq restart")
+    b.run('for i in $(seq 8); do nslookup -type=A q$i.rha-lab.example 127.0.0.1 | '
+          'grep -q 93.184.216.34 && exit 0; sleep 1; done; exit 1')
+    print('ok: upstream DNS via dynamic ha_backup')
     check_dhcp(a, b)
     b.run('ip -6 addr add fd42:100::2/64 dev eth0 nodad && ping6 -c 1 -W 3 fd42:100::1')
     b.run('ip -6 addr del fd42:100::2/64 dev eth0')
@@ -126,6 +142,7 @@ def test_pair(a, b):
     a.run('/etc/init.d/routerha stop', timeout=60)
     stable(b, 'MASTER')
     a.run('test ! -d /sys/class/net/ha-lan && ping -W 3 -c 1 192.0.2.1')
+    check_backup(b, a)
     check_dhcp(b, a)
     assert check_ra(b, a) == link
     print('ok: IPv6 router advertisements from the same link-local address before and after takeover')
@@ -145,6 +162,7 @@ def test_pair(a, b):
         assert status(node)['state'] == 'running'
         node.run('apk --no-network del routerha', timeout=60)
         node.run('test ! -e /etc/routerha/network-owner && test ! -d /sys/class/net/ha-lan && '
+                 '! ubus list | grep -qx network.interface.ha_backup && '
                  '! uci -q get network.lan_share && ! uci -q get dhcp.lan_share && '
                  '! uci show firewall | grep lan_share && ! ip -4 rule | grep 29025 && '
                  'test "$(uci get network.lan.device)" = eth0')

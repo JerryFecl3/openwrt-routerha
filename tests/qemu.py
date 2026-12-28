@@ -168,6 +168,13 @@ class Guest:
         }
         commands = [f'uci set routerha.{key}={value}' for key, value in settings.items()]
         self.run(' && '.join([*commands, 'uci commit routerha']))
+        # The APK was installed after netifd started. Only restart the guest network.
+        if 'rhabackup' in self.json('ubus call network get_proto_handlers'):
+            return
+        errors = self.json('ubus call routerha check')['errors']
+        assert any('rhabackup' in e for e in errors), errors
+        self.run('test ! -e /etc/routerha/network-owner && /etc/init.d/network restart && '
+                 'ubus -t 10 wait_for network.interface.lan && sleep 1', timeout=25)
 
 
 @contextlib.contextmanager

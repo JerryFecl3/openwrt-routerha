@@ -192,7 +192,7 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 		push(errors, '集群标识应为 16 位小写十六进制字符');
 	if (!number(main.priority ?? '100', 1, 254) || !number(main.preempt_delay ?? '10', 0, 3600))
 		push(errors, '优先级应为 1～254，抢占延迟应为 0～3600 秒');
-	if (!match(name || '', /^[A-Za-z0-9_]+$/) || index(['lo','loopback','lan_share'], name) >= 0 ||
+	if (!match(name || '', /^[A-Za-z0-9_]+$/) || index(['lo','loopback','lan_share','ha_backup'], name) >= 0 ||
 	    base?.['.type'] != 'interface' || !runtime.up || !match(cfg.device || '', /^[a-zA-Z0-9_.-]{1,15}$/) ||
 	    index(['lo','ha-lan'], cfg.device) >= 0 || !cfg.ip || cfg.prefix < 1 || cfg.prefix > 30)
 		push(errors, '基础接口须常驻，具有有效的管理 IPv4 地址和设备');
@@ -221,6 +221,14 @@ export function read(bus, includeProtection) {
 		die('RouterHA 配置不可读或有未提交的改动');
 	let report = validate(c, live, on(c.get('routerha','main','gateway')) && fs.access('/sys/module/macvlan'),
 		trim(fs.readfile('/proc/sys/kernel/hostname') || ''), n => fs.access('/etc/init.d/' + n, 'x'));
+	if (report.cfg.gateway) {
+		let handlers = bus.call('network', 'get_proto_handlers', {});
+		if (!handlers?.rhabackup)
+			push(report.errors, 'netifd 未加载 rhabackup 协议。请在维护窗口重启网络或设备，再启用共享网关');
+		let alias = live.ha_backup;
+		if (alias && (!alias.dynamic || alias.proto != 'rhabackup'))
+			push(report.errors, 'ha_backup 已被其他接口占用');
+	}
 	if (includeProtection && data?.interface) {
 		let guard = protection(c, live);
 		report.protection = {};

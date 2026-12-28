@@ -57,7 +57,7 @@ export function protection(c, live) {
 		}
 		// An alias of a protected interface is also unsafe. Do not follow
 		// the other devices of an alias back into unrelated networks.
-		let refs = [...keys(seen), 'lo', '@lo', '@loopback', 'ha-lan', '@lan_share'];
+		let refs = [...keys(seen), 'lo', '@lo', '@loopback', 'ha-lan', '@lan_share', '@ha_backup'];
 		for (let i = 0; i < length(refs); i++)
 			for (let name in owners[refs[i]]) {
 				if (!blocked[name]) {
@@ -65,7 +65,7 @@ export function protection(c, live) {
 					push(refs, '@' + name);
 				}
 			}
-		for (let name in ['lo', 'loopback', 'lan_share'])
+		for (let name in ['lo', 'loopback', 'lan_share', 'ha_backup'])
 			blocked[name] = 'reserved';
 		blocked[base] = 'management';
 		return blocked;
@@ -107,6 +107,8 @@ export function applicable(c, cfg, errors, live) {
 
 export function conflicts(c, owned) {
 	let errors = [];
+	if (c.get_all('network', 'ha_backup'))
+		push(errors, 'network.ha_backup 已存在，请为 RouterHA 保留该动态接口名');
 	for (let row in sections) {
 		let s = c.get_all(row[0], row[1]);
 		if (s && (!owned || s.routerha_managed !== '1' || s['.type'] != row[2]))

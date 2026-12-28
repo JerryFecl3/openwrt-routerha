@@ -2,7 +2,7 @@
 
 RouterHA 面向 OpenWrt 25.12 及后续稳定版。同一广播域内的两台或多台路由器各自保留管理地址，通过 IPv4 UDP 广播独立选举。各节点自行选择需要随角色切换的业务。共享网关通过 MACVLAN 保持网关 IP 和 MAC 一致。无需 Keepalived 或独立心跳网卡。
 
-**OpenWrt 25.12 · [正式版 0.3.0-r8](https://github.com/JerryFecl3/openwrt-routerha/releases/tag/v0.3.0-r8) · [MIT](LICENSE)**
+**OpenWrt 25.12 · [正式版 0.3.0-r9](https://github.com/JerryFecl3/openwrt-routerha/releases/tag/v0.3.0-r9) · [MIT](LICENSE)**
 
 ## 在线安装
 
@@ -41,7 +41,9 @@ LuCI 包会安装同版本的 `routerha` 核心和简体中文界面。无需 Lu
 | 共享网关 | `main.gateway` | 管理共享 MAC、IPv4、可选 DHCPv4、静态 IPv6 和 RA，维护网关路由及防火墙区域成员关系 |
 | 接口控制 | `main.interfaces` | 切主时启用勾选的业务接口，切备时禁用 |
 | 服务控制 | `main.services` | 按列表顺序执行每个服务的 MASTER 或 BACKUP 动作 |
-| 高级脚本 | `main.scripts` | 切主时先处理网络，再运行 `master.sh`，最后执行服务动作。切备时先运行 `backup.sh`，再执行服务动作，最后释放网络资源 |
+| 高级脚本 | `main.scripts` | 网络操作后、服务动作前运行对应的 `master.sh` 或 `backup.sh` |
+
+**从 0.3.0-r9 起**，当选 MASTER 后立即通告，切主任务开始时先等待 1 秒，再依次处理网络、脚本和服务。切备无额外等待，先关闭受控接口并释放共享网关。请确认备机脚本和服务停止动作能在这些接口离线时执行。两种切换仍串行执行，结束后保护 3 秒。等待可减少共享地址重叠，但无法保证对端已释放地址。
 
 集群设置是总开关，其余四项可独立组合。关闭页面顶部的开关后仍可预填本页配置。启用抢占后才显示抢占延迟。增删服务、调整顺序或切换选项卡都不会保存脚本。
 

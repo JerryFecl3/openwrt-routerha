@@ -267,11 +267,11 @@ msgstr "管理 RouterHA 和主备脚本"
 msgid "Each script runs as root for up to 15 seconds, independently of service control. Saving writes the files immediately without running them. UCI rollback does not restore scripts."
 msgstr "脚本独立于服务控制，以 root 运行，限时 15 秒。保存会写入文件，不会执行脚本，UCI 回滚不恢复脚本。"
 
-msgid "On promotion, this script runs after gateway and interface actions and before MASTER service actions."
-msgstr "切主时，先处理共享网关和受控接口，再运行此脚本，最后执行服务动作。"
+msgid "On promotion, RouterHA waits 1 second before starting work. This script runs after gateway and interface actions and before MASTER service actions."
+msgstr "切主时，先等待 1 秒，处理共享网关和受控接口，再运行此脚本，最后执行服务动作。"
 
-msgid "On demotion, this script runs first, before BACKUP service actions and network teardown. Startup and normal shutdown use the same sequence."
-msgstr "切备时，先运行此脚本，再执行服务动作，最后关闭受控接口并释放共享网关。启动和正常停止时也按此顺序执行。"
+msgid "On demotion, this script runs after network teardown and before BACKUP service actions. Startup and normal shutdown use the same sequence."
+msgstr "切备时，先关闭受控接口并释放共享网关，再运行此脚本，最后执行服务动作。启动和正常停止时也按此顺序执行。"
 
 msgid "Cluster settings"
 msgstr "集群设置"

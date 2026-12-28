@@ -70,6 +70,8 @@ export function plan(cfg, role, mode) {
 		return cfg.gateway ? [network] : [];
 
 	let steps = [];
+	if (cfg.gateway || length(cfg.networks))
+		push(steps, network);
 	if (cfg.modules.scripts) {
 		let file = role == 'MASTER' ? 'master.sh' : 'backup.sh';
 		push(steps, { name: file, hook: true, seconds: 15, args: ['/bin/sh', '/etc/routerha/' + file, role] });
@@ -84,11 +86,5 @@ export function plan(cfg, role, mode) {
 			push(steps, { name: svc.name + ' ' + verb, seconds, args: ['/etc/init.d/' + svc.name, verb] });
 		}
 	}
-	if (!cfg.gateway && !length(cfg.networks))
-		return steps;
-	if (role == 'MASTER')
-		unshift(steps, network);
-	else
-		push(steps, network);
 	return steps;
 }

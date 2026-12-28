@@ -74,5 +74,12 @@ export function run(cfg, role, mode, finish) {
 		fs.rmdir(dir);
 		finish(errors);
 	}
+	// The queue owns this switch throughout the grace period. Keep heartbeats live.
+	if (mode == 'switch' && role == 'MASTER') {
+		if (uloop.timer(1000, next))
+			return;
+		push(errors, '无法启动切主等待定时器');
+		steps = [];
+	}
 	next();
 }

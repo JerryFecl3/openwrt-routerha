@@ -63,7 +63,7 @@ const q = queue((role, mode, done) => {
 	run(cfg, role, mode, errors => {
 		if (role == 'MASTER') {
 			end = now();
-			assert(end - start >= 27000 && ticks > 100);
+			assert(end - start >= 28000 && ticks > 100);
 			assert(length(errors) == 3 && index(errors[0],'master.sh') >= 0 &&
 				index(errors[1],'stuck start') >= 0 && index(errors[1],'限时 1 秒') >= 0 &&
 				index(errors[2],'sample start') >= 0, sprintf('%J', errors));
@@ -80,7 +80,14 @@ const q = queue((role, mode, done) => {
 q.request('MASTER');
 let t = uloop.interval(200, () => {
 	ticks++;
-	if (ticks == 5) q.request('BACKUP');
+	if (ticks == 1) {
+		assert(now() - start < 1000 && !fs.access('/tmp/order'));
+		assert(q.status().current == 'MASTER');
+		q.request('BACKUP');
+		assert(q.status().pending == 'BACKUP');
+	}
+	if (now() - start < 950)
+		assert(!fs.access('/tmp/order'));
 	if (ticks == 10) q.request('MASTER');
 	if (ticks == 15) q.stop();
 	q.advance();
@@ -88,7 +95,7 @@ let t = uloop.interval(200, () => {
 });
 uloop.run();
 assert(count == 2);
-assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nslow enable\nslow restart\nready\nservice start\nbackup BACKUP\nservice disable\nservice stop\nnetwork BACKUP\n');
+assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nslow enable\nslow restart\nready\nservice start\nnetwork BACKUP\nbackup BACKUP\nservice disable\nservice stop\n');
 print('ok: timers, hung hook, 11s restart, 1s timeout, partial failure, STOP, cooldown and order\n');
 UC
 unshare -Urnmpf bash -euc '

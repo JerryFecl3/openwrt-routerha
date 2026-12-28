@@ -325,8 +325,8 @@ test('only footer saves write changed scripts, including clearing a file, withou
 	const { map, fields, files, writes, calls, openHook, save } = await setup();
 	assert.match(fields['main.scripts'].description, /15 seconds.*UCI rollback/);
 	const master = await openHook('MASTER'), backup = await openHook('BACKUP');
-	assert.match(master.children[0].children[0], /after gateway.*before MASTER service/);
-	assert.match(backup.children[0].children[0], /script runs first.*BACKUP service.*Startup.*shutdown/);
+	assert.match(master.children[0].children[0], /waits 1 second.*after gateway.*before MASTER service/);
+	assert.match(backup.children[0].children[0], /after network teardown.*before BACKUP service.*Startup.*shutdown/);
 	assert.equal(master.children[2].children[0], '/etc/routerha/master.sh');
 	assert.equal(backup.children[2].children[0], '/etc/routerha/backup.sh');
 	assert.doesNotMatch(JSON.stringify([master, backup]), /button/i);

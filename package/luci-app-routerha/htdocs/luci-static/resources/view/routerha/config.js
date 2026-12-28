@@ -493,9 +493,9 @@ return view.extend({
 			_('Each script runs as root for up to 15 seconds, independently of service control. Saving writes the files immediately without running them. UCI rollback does not restore scripts.'));
 		const scripts = [
 			scriptEditor(settings, 'MASTER',
-				_('On promotion, this script runs after gateway and interface actions and before MASTER service actions.')),
+				_('On promotion, RouterHA waits 1 second before starting work. This script runs after gateway and interface actions and before MASTER service actions.')),
 			scriptEditor(settings, 'BACKUP',
-				_('On demotion, this script runs first, before BACKUP service actions and network teardown. Startup and normal shutdown use the same sequence.'))
+				_('On demotion, this script runs after network teardown and before BACKUP service actions. Startup and normal shutdown use the same sequence.'))
 		];
 
 		bindActions(this, map, scripts, table, service);

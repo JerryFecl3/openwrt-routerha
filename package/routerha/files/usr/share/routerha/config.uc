@@ -135,7 +135,7 @@ function checkGateway(c, raw, cfg, live, macvlan, errors, warnings) {
 	cfg.zone = zones[0];
 }
 
-function checkInterfaces(c, raw, cfg, live, errors, warnings) {
+function checkInterfaces(c, raw, cfg, live, errors) {
 	if (raw.managed?.['.type'] !== 'interface')
 		push(errors, '缺少或无效的配置段 routerha.managed');
 	cfg.networks = list(raw.managed?.network);
@@ -144,8 +144,6 @@ function checkInterfaces(c, raw, cfg, live, errors, warnings) {
 		let iface = c.get_all('network', n);
 		if (!match(n, /^[a-zA-Z0-9_]+$/) || blocked[n] || iface?.['.type'] != 'interface')
 			push(errors, '禁止接管或找不到接口 ' + n);
-		else if (on(iface.auto ?? '1'))
-			push(warnings, n + ' 建议设置 auto=0，降低启动时业务冲突风险');
 	}
 	if (length(uniq(cfg.networks)) != length(cfg.networks))
 		push(errors, '受控接口重复');
@@ -203,7 +201,7 @@ export function validate(c, live, macvlan, hostname, serviceExists) {
 	if (cfg.modules.gateway)
 		checkGateway(c, raw, cfg, live, macvlan, errors, warnings);
 	if (cfg.modules.interfaces)
-		checkInterfaces(c, raw, cfg, live, errors, warnings);
+		checkInterfaces(c, raw, cfg, live, errors);
 	if (cfg.modules.services)
 		checkServices(c, cfg, serviceExists, errors);
 	return { cfg, errors, warnings };

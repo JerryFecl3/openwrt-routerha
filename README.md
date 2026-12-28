@@ -2,7 +2,7 @@
 
 RouterHA 面向 OpenWrt 25.12 及后续稳定版。同一广播域内的两台或多台路由器各自保留管理地址，通过 IPv4 UDP 广播独立选举。各节点自行选择需要随角色切换的业务。共享网关通过 MACVLAN 保持网关 IP 和 MAC 一致。无需 Keepalived 或独立心跳网卡。
 
-**OpenWrt 25.12 · [正式版 0.3.0-r10](https://github.com/JerryFecl3/openwrt-routerha/releases/tag/v0.3.0-r10) · [MIT](LICENSE)**
+**OpenWrt 25.12 · [正式版 0.3.0-r11](https://github.com/JerryFecl3/openwrt-routerha/releases/tag/v0.3.0-r11) · [MIT](LICENSE)**
 
 ## 在线安装
 

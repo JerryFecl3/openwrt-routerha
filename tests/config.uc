@@ -38,7 +38,13 @@ c.set('routerha','managed','network',['wan']);
 let result = check();
 assert(!length(result.errors), sprintf('%J',result));
 assert(result.cfg.subnet == '192.0.2.0/24' && result.cfg.zone == 'trusted');
-assert(length(result.warnings) == 1);
+assert(!length(result.warnings));
+for (let value in ['1', '0']) {
+	c.set('network','wan','auto',value);
+	let report = check();
+	assert(!length(report.errors) && !length(report.warnings), sprintf('%J', report));
+}
+c.delete('network','wan','auto');
 assert(length(validate(c, live, false, 'router', () => true).errors));
 
 // Prefer the active management metric, even when it is zero. An equal

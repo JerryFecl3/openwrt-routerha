@@ -195,8 +195,8 @@ msgstr "RA 与 DHCPv6 配置"
 msgid "Managed interfaces"
 msgstr "受控接口"
 
-msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved."
-msgstr "切主时启用，切备时禁用。保留各接口原有的 auto 设置。"
+msgid "Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. After a power failure, interfaces set to start automatically may come up before the election and conflict with the current MASTER."
+msgstr "切主时启用，切备时禁用。保留各接口原有的 auto 设置。断电恢复后，自动启动的接口可能在选举完成前上线，与当前主节点发生冲突。"
 
 msgid "Actions run from top to bottom. Drag to reorder. Unlisted services are left alone."
 msgstr "服务动作从上到下依次执行，可拖动调整顺序。未列出的服务保持原样。"

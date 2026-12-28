@@ -203,7 +203,7 @@ function editServices(table) {
 
 function interfaceList(section, base, networks, protection) {
 	const field = section.option(form.DummyValue, 'network', _('Managed interfaces'),
-		_('Enabled on MASTER and disabled on BACKUP. The auto setting is preserved.'));
+		_('Enabled on MASTER and disabled on BACKUP. The auto setting is preserved. After a power failure, interfaces set to start automatically may come up before the election and conflict with the current MASTER.'));
 	const saved = () => L.toArray(uci.get('routerha', 'managed', 'network'));
 	let rows;
 	const reason = (name, link) => {

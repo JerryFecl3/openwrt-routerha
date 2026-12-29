@@ -11,7 +11,7 @@ start_service() {
 	procd_set_param command /usr/bin/ucode /usr/share/routerha/main.uc
 	procd_set_param stderr 1
 	procd_set_param respawn 3600 5 5
-	# In-flight transition and final BACKUP: 1 + 2 * (30 + 15 + 45 + 90 + 3) = 367s.
+	# Hard stop only. Service timeouts add up and can exceed this limit.
 	procd_set_param term_timeout 390
 	procd_close_instance
 }

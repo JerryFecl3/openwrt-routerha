@@ -447,7 +447,7 @@ return view.extend({
 		const interfaces = interfaceList(managed, base, networks, report?.protection);
 
 		tab('services', _('Service control'), 'services', _('Enable service control'),
-			_('Set 1–60 seconds for start and restart, or leave blank for 10. Commands with timeouts above 10 seconds share 90 seconds per transition. Other commands share 45 seconds.'));
+			_('Set 1–60 seconds for start and restart, or leave blank for 10. Each command has its own timeout.'));
 		const table = content('services', 'services', form.TableSection, 'service', null,
 			_('Actions run from top to bottom. Drag to reorder. Unlisted services are left alone.'));
 		table.anonymous = table.addremove = true;

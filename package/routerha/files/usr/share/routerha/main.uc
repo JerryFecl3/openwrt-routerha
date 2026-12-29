@@ -15,7 +15,7 @@ if (!bus || !net)
 
 let active, role, vote, udp, jobs, draining, retiring, quitting = false;
 let report, transitionErrors = [], repairErrors = [], socketError, lastAlert;
-let nextCheck = 0, nextPromotion = 0, retry = 15000, reload = false;
+let nextCheck = 0, retry = 15000, reload = false;
 let boundIndex, sent = [], duplicateUntil = 0;
 
 function alerts() {
@@ -99,18 +99,8 @@ function sameActions(cfg) {
 	return true;
 }
 
-function permit() {
-	if (now() < nextPromotion || socketError || !udp)
-		return false;
-	if (!probe() || !sameNode(report.cfg) || !sameActions(report.cfg) || !report.cfg.enabled) {
-		nextPromotion = now() + 3000;
-		return false;
-	}
-	return true;
-}
-
 function decide() {
-	let target = vote.tick(now(), permit);
+	let target = vote.tick(now());
 	if (target != role) {
 		role = target;
 		send();
@@ -144,9 +134,13 @@ function connect(cfg) {
 	}
 }
 
-function drain() {
+function drain(protected) {
 	if (!active || draining)
 		return;
+	// When changing management interfaces, exclude the new path before
+	// queuing the final BACKUP with the previous configuration.
+	if (protected)
+		active.networks = filter(active.networks, name => !protected[name]);
 	draining = true;
 	udp?.close();
 	udp = null;
@@ -167,11 +161,12 @@ function retireGateway() {
 
 function inspectNow(allowReload, includeProtection) {
 	nextCheck = now() + retry;
-	let valid = probe(includeProtection), cfg = report.cfg;
+	let valid = probe(includeProtection || (allowReload && active && length(active.networks))), cfg = report.cfg;
 	if (draining || retiring || quitting)
 		return;
+	let protected = report.protection?.[cfg.interface];
 	if (active && allowReload && cfg.enabled === false && cfg.interface) {
-		drain();
+		drain(protected);
 		return;
 	}
 	if (!active && report.gatewayOff && fs.lstat('/etc/routerha/network-owner')) {
@@ -183,7 +178,7 @@ function inspectNow(allowReload, includeProtection) {
 	if (active) {
 		if (!sameNode(cfg) || !sameActions(cfg)) {
 			if (allowReload)
-				drain();
+				drain(protected);
 			else {
 				push(report.errors, '集群或受控业务已变化，请核对后重新加载 RouterHA');
 				record();
@@ -223,7 +218,7 @@ function tick() {
 		sent = [];
 		duplicateUntil = 0;
 		draining = false;
-		nextCheck = nextPromotion = 0;
+		nextCheck = 0;
 	}
 	if (quitting && !active && !retiring) {
 		uloop.end();

@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 cp -a "$src" "$work/root"
 r=$work/root
 mkdir -p "$r/usr/share/routerha" "$r/tmp/run/routerha" "$r/etc/routerha" "$r"/{proc,sys,dev}
-cp package/routerha/files/usr/share/routerha/net*.uc "$r/usr/share/routerha/"
+cp package/routerha/files/usr/share/routerha/*.uc "$r/usr/share/routerha/"
+cp package/routerha/files/etc/config/routerha "$r/etc/config/"
 cp package/routerha/files/lib/netifd/proto/rhabackup.sh "$r/lib/netifd/proto/"
 mkdir -p "$r/tmp/resolv.conf.d"
 # This test runs ubusd and netifd without procd, hotplug, dnsmasq or odhcpd.
@@ -59,15 +60,28 @@ let cfg = {
 if (ARGV[2] == 'interfaces')
 	delete cfg.gateway;
 let errors = inspect(cfg);
-if (ARGV[2] == 'staged') {
+if (ARGV[2] == 'pending-dhcp' || ARGV[2] == 'pending-dhcp-setup')
+	cfg.dhcp = { dhcpv4: 'server', ra: 'disabled', dhcpv6: 'disabled' };
+if (ARGV[2] == 'blocked' || ARGV[2] == 'pending-dhcp') {
 	assert(length(errors));
-	assert(length(apply(cfg, 'BACKUP', 'switch')));
+	let result = apply(cfg, ARGV[0], ARGV[1]);
+	printf('%s %s with configuration warning: %J %J\n', ARGV[0], ARGV[1], errors, result);
 	exit(0);
+}
+if (ARGV[2] == 'ipv6' || ARGV[2] == 'missing6') {
+	cfg.gateway.ip6addr = 'fd42::1/64';
+	cfg.dhcp = { dhcpv4: 'server', ra: 'server' };
 }
 if (!length(errors))
 	errors = apply(ARGV[1] == 'cleanup' ? {} : cfg, ARGV[0], ARGV[1]);
 printf('%s %s %J\n', ARGV[0], ARGV[1], errors);
-if (ARGV[2] == 'reserved')
+if (ARGV[2] == 'missing6')
+	assert(length(errors) == 1 && index(errors[0], 'ULA') >= 0);
+else if (ARGV[2] == 'journal')
+	assert(length(errors) == 1 && index(errors[0], 'network.json') >= 0);
+else if (ARGV[2] == 'write-error')
+	assert(length(errors) && index(join(' ', errors), 'network.json') >= 0);
+else if (ARGV[2] == 'reserved')
 	assert(length(errors) == 1 && index(errors[0], 'ha_backup') >= 0);
 else if (ARGV[2] == 'conflict')
 	assert(length(errors) == 1 && index(errors[0], 'FDB') >= 0);
@@ -182,8 +196,11 @@ shared
 if wan; then exit 1; fi
 
 # Demotion must surrender the live gateway without committing an administrator's edits.
+check MASTER switch
+wan
 ow uci set network.lan.metric=99
-check BACKUP switch staged
+check BACKUP switch blocked
+if wan; then exit 1; fi
 ow uci changes network | grep >/dev/null 'network.lan.metric'
 if local_fdb || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
 ow uci revert network.lan.metric
@@ -193,6 +210,82 @@ backup
 if local_fdb || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
 test "$(ow uci get network.wan.auto)" = 0
 test "$(ow uci get network.wan.disabled)" = 1
+
+# A committed conflict must not leave the old MASTER serving the gateway.
+check MASTER switch
+ow uci set dhcp.other=dhcp
+ow uci set dhcp.other.interface=lan_share
+ow uci commit dhcp
+check BACKUP switch blocked
+if wan || local_fdb || ip link show dev ha-lan 2>/dev/null; then
+	echo 'Old MASTER retained WAN, gateway or FDB after DHCP conflict' >&2
+	exit 1
+fi
+test "$(ow uci get dhcp.other.interface)" = lan_share
+check MASTER switch blocked
+shared
+wan
+ow uci delete dhcp.other
+ow uci commit dhcp
+
+# A foreign DHCP section must not prevent saving or applying network changes.
+ow uci delete dhcp.lan_share.routerha_managed
+ow uci commit dhcp
+check BACKUP switch blocked
+test "$(ow uci get network.wan.disabled)" = 1
+check MASTER switch blocked
+wan
+shared
+if ow uci -q get dhcp.lan_share.routerha_managed; then exit 1; fi
+ow uci set dhcp.lan_share.routerha_managed=1
+ow uci commit dhcp
+
+# Keep the broken runtime record for inspection without blocking role actions.
+record="$r/tmp/run/routerha/network.json"
+mv "$record" "$record.saved"
+echo '[' > "$record"
+check BACKUP switch journal
+if wan || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
+check MASTER switch journal
+wan
+shared
+test "$(cat "$record")" = '['
+mv "$record.saved" "$record"
+
+# Refuse to create an alias when its ownership cannot be saved.
+mkdir "$record.new"
+check BACKUP switch write-error
+absent
+if wan || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
+rmdir "$record.new"
+check BACKUP repair
+backup
+
+# A damaged gateway owner file does not prevent a disabled WAN from starting.
+owner="$r/etc/routerha/network-owner"
+mv "$owner" "$owner.saved"
+echo broken > "$owner"
+check MASTER switch blocked
+wan
+test "$(cat "$owner")" = broken
+check BACKUP switch blocked
+test "$(ow uci get network.wan.disabled)" = 1
+mv "$owner.saved" "$owner"
+check MASTER switch
+shared
+
+# An unrelated pending package blocks its own writes only.
+ow uci set firewall.trusted.name=staged
+check BACKUP switch blocked
+if wan || local_fdb || ip link show dev ha-lan 2>/dev/null; then exit 1; fi
+check MASTER switch blocked
+wan
+shared
+ow uci changes firewall | grep -q 'firewall.trusted.name'
+ow uci revert firewall.trusted.name
+test "$(ow uci get firewall.trusted.name)" = lan
+check BACKUP switch
+backup
 
 # Never overwrite a manually pinned port. Retry the same MASTER after
 # the pin is removed and a learned record reappears, without demotion.
@@ -275,11 +368,59 @@ ip -4 route del default via 192.0.2.23 dev br0.1 metric 29025
 ow ubus call network add_dynamic '{"name":"ha_backup","device":"@lan","proto":"none"}'
 sleep .2
 check BACKUP repair reserved
+check MASTER switch reserved
+shared
+wan
 ow ubus call network.interface.ha_backup status | grep '"proto": "none"'
 ow ubus call network.interface.ha_backup remove
 sleep .2
 check BACKUP cleanup
 absent
+
+# A missing ULA must not rebuild healthy IPv4 or suppress DHCPv4 reload.
+cat > "$r/tmp/service.uc" <<'UC'
+import * as uloop from 'uloop';
+import * as ubus from 'ubus';
+uloop.init();
+let bus = ubus.connect();
+let service = bus.publish('service', {
+	list: { args: { name: '' }, call: req => {
+		req.reply({ dnsmasq: { instances: { test: { running: true } } } });
+	} }
+});
+uloop.run();
+UC
+cat > "$r/etc/init.d/dnsmasq" <<'SH'
+#!/bin/sh
+echo "$1" >> /tmp/dhcp-actions
+SH
+chmod 755 "$r/etc/init.d/dnsmasq"
+ow ucode /tmp/service.uc &
+ow ubus -t 3 wait_for service
+if test -e /proc/sys/net/ipv6/conf/default/disable_ipv6 && test "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" = 0; then
+	check MASTER switch ipv6
+	ip -6 address del fd42::1/64 dev ha-lan
+else
+	check MASTER switch missing6
+fi
+shared
+idx=$(cat "$r/sys/class/net/ha-lan/ifindex")
+: > "$r/tmp/dhcp-actions"
+check MASTER repair missing6
+check MASTER switch missing6
+shared
+test "$idx" = "$(cat "$r/sys/class/net/ha-lan/ifindex")"
+test "$(cat "$r/tmp/dhcp-actions")" = reload
+check BACKUP switch pending-dhcp-setup
+ow uci set dhcp.lan.start=123
+: > "$r/tmp/dhcp-actions"
+check MASTER switch pending-dhcp
+shared
+test "$(cat "$r/tmp/dhcp-actions")" = reload
+ow uci changes dhcp | grep -q 'dhcp.lan.start'
+ow uci revert dhcp.lan.start
+check BACKUP switch
+check BACKUP cleanup
 
 # Exercise asynchronous disappearance of the dynamic ubus object.
 ip link set upstream up
@@ -292,4 +433,36 @@ for cycle in {1..5}; do
 done
 check BACKUP cleanup
 absent
+
+# A service lost after joining the election cannot veto the failover.
+cat >> "$r/etc/config/routerha" <<'CFG'
+config service
+	option name 'sample'
+	option master 'start'
+	option backup 'none'
+CFG
+printf '#!/bin/sh\nexit 0\n' > "$r/etc/init.d/sample"
+chmod 755 "$r/etc/init.d/sample"
+ow uci set routerha.main.enabled=1
+ow uci set routerha.main.cluster_id=0123456789abcdef
+ow uci set routerha.main.services=1
+ow uci set routerha.main.interfaces=1
+ow uci add_list routerha.managed.network=wan
+ow uci commit routerha
+chroot "$r" /usr/bin/ucode /usr/share/routerha/main.uc &
+daemon=$!
+ow ubus -t 3 wait_for routerha
+ow ubus call routerha status | grep -q '"role": "BACKUP"'
+mv "$r/etc/init.d/sample" "$r/tmp/offline"
+ow ubus call routerha check | grep -q sample
+for n in {1..100}; do
+	wan && break
+	sleep .1
+done
+wan
+ow ubus call routerha status | grep -q '"role": "MASTER"'
+kill -TERM "$daemon"
+wait "$daemon"
+if wan; then exit 1; fi
+echo 'ok: a missing service did not block election or WAN activation'
 NS

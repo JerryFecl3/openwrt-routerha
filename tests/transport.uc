@@ -25,7 +25,7 @@ let node = create({
 }, now());
 let seen = 0, role = 'BACKUP', stream;
 function evaluate() {
-	let next = node.tick(now(), true);
+	let next = node.tick(now());
 	if (role != next) {
 		role = next;
 		assert(stream.send(node.heartbeat()));

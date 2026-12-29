@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as ubus from 'ubus';
 import { cursor } from 'uci';
-import { applicable, conflicts, stage } from './netconfig.uc';
+import { conflicts, stage } from './netconfig.uc';
 import { BACKUP_METRIC, backupDefaults, retireDefault, routes, links, ownedLink, addressState, forwarding, announce } from './netpath.uc';
 
 const OWNER = '/etc/routerha/network-owner';
@@ -14,14 +14,17 @@ function atomic(path, contents) {
 		die('无法保存 RouterHA 网络归属记录 ' + path);
 }
 
-function readConfig(pending, gateway) {
+function readConfig(errors, gateway, skip) {
 	// A role transition must not commit unrelated edits staged by a CLI user.
 	let c = cursor('/etc/config', DELTAS, '');
 	for (let name in (gateway ? PACKAGES : ['network'])) {
 		if (!c.load(name))
-			die('无法读取 /etc/config/' + name);
-		if (length(c.changes(name)?.[name] ?? []))
-			push(pending, name + ' 有尚未提交的 UCI 改动');
+			push(errors, '无法读取 /etc/config/' + name);
+		else if (length(c.changes(name)?.[name] ?? []))
+			push(errors, name + ' 有尚未提交的 UCI 改动');
+		else
+			continue;
+		skip[name] = true;
 	}
 	return c;
 }
@@ -43,10 +46,9 @@ function check(c, owned) {
 
 export function inspect(cfg) {
 	try {
-		let errors = [], c = readConfig(errors, cfg.gateway);
+		let errors = [], c = readConfig(errors, cfg.gateway, {});
 		if (cfg.gateway)
 			push(errors, ...check(c, ownsNetwork()));
-		applicable(c, cfg, errors);
 		return errors;
 	}
 	catch (err) {
@@ -183,13 +185,13 @@ function release(bus, previous) {
 		die('无法安全释放残留的 ha-lan');
 }
 
-function enableShared(bus, cfg, force) {
+function enableShared(bus, cfg, force, errors) {
 	let info = status(bus, 'lan_share');
 	let present = fs.stat('/sys/class/net/ha-lan');
 	if (info && !info.pending && (info.up || present)) {
 		// netifd may still report "up" after the link or its address disappeared.
 		let active = info.up && present && addressState(cfg.gateway);
-		if (!active || !active.ipv4 || (!active.ipv6 && !active.tentative)) {
+		if (!active || !active.ipv4) {
 			release(bus, { ifname: cfg.device, macaddr: cfg.gateway.macaddr });
 			call(bus, 'network', 'reload');
 		}
@@ -206,13 +208,17 @@ function enableShared(bus, cfg, force) {
 			if (!active.ipv4)
 				die('共享 IPv4 地址未生效');
 			if (started || force)
-				announce(cfg);
-			for (let j = 0; j < 20 && !active.ipv6; j++) {
-				sleep(100);
-				active = addressState(cfg.gateway);
-			}
-			if (!active.ipv6)
-				die('共享 ULA 地址尚未就绪');
+				attempt(errors, () => announce(cfg));
+			// IPv6 readiness never tears down an operational IPv4 gateway.
+			if (cfg.gateway.ip6addr)
+				attempt(errors, () => {
+					for (let j = 0; j < 20 && !active.ipv6 && !active.dadfailed; j++) {
+						sleep(100);
+						active = addressState(cfg.gateway);
+					}
+					if (!active.ipv6)
+						die(active.dadfailed ? '共享 ULA 重复地址检测失败' : '共享 ULA 地址尚未就绪');
+				});
 			return !!(started || force);
 		}
 		sleep(50);
@@ -246,140 +252,131 @@ function reloadService(bus, name, serving) {
 	}
 }
 
+// UCI edits are independent of live role actions. Never commit another
+// operator's pending package or overwrite a foreign persistent section.
+function persist(bus, cfg, role, mode, state, save, errors) {
+	let cleanup = mode == 'cleanup', gateway = cleanup || !!cfg.gateway;
+	if (!fs.stat(DELTAS) && !fs.mkdir(DELTAS, 0700))
+		die('无法创建 UCI 工作目录');
+	let skip = {}, c = readConfig(errors, gateway, skip);
+	let owned = cleanup || (gateway && attempt(errors, ownsNetwork));
+	if (owned === null)
+		skip.shared = true;
+	if (cleanup && length(keys(skip)))
+		die('无法安全清理共享配置');
+	if (gateway && !skip.network && !skip.shared) {
+		let previous = c.get_all('network', 'ha_lan');
+		let share = c.get_all('network', 'lan_share');
+		if (cleanup && ((previous && previous.routerha_managed !== '1') ||
+		                (share && share.routerha_managed !== '1')))
+			die('共享网络归属发生变化，停止卸载清理');
+		if (cleanup) {
+			verifyLink(null, previous);
+			release(bus, previous);
+		}
+		else if (role == 'MASTER') {
+			attempt(errors, () => {
+				let old = owned && previous?.routerha_managed === '1' ? previous : null;
+				if (verifyLink(cfg, old))
+					release(bus, old);
+			});
+		}
+	}
+	stage(c, cfg, role, mode, skip, errors, owned);
+	let changed = c.changes();
+	if (gateway && !owned && !skip.network && !skip.shared)
+		atomic(OWNER, 'routerha-v1\n');
+	for (let name in PACKAGES) {
+		if (skip[name] || !changed[name])
+			continue;
+		if (!c.commit(name)) {
+			push(errors, '无法提交 ' + name);
+			continue;
+		}
+		if (name != 'dhcp' || owned || role == 'MASTER')
+			state[name] = true;
+	}
+	if (length(keys(changed)))
+		attempt(errors, save);
+	if (state.network && !skip.network) {
+		call(bus, 'network', 'reload');
+		delete state.network;
+		attempt(errors, save);
+		return true;
+	}
+	return false;
+}
+
 function reconcile(cfg, role, mode, errors) {
 	let cleanup = mode == 'cleanup', master = !cleanup && role == 'MASTER';
 	let gateway = cleanup || !!cfg.gateway;
+	if (cleanup && !ownsNetwork())
+		return;
 	if (!gateway && (mode != 'switch' || !length(cfg.networks)))
 		return;
-	let owned = gateway && ownsNetwork();
-	if (cleanup && !owned)
-		return;
-
-	if (!fs.stat(DELTAS) && !fs.mkdir(DELTAS, 0700))
-		die('无法创建 UCI 工作目录');
-	let pending = [], c = readConfig(pending, gateway);
-	if (length(pending)) {
-		// Never merge another process's UCI deltas. On a demotion, still
-		// surrender an independently verified live gateway to the new MASTER.
-		push(errors, ...pending);
-		if (owned && mode == 'switch' && !master &&
-		    c.get('network', 'lan_share', 'routerha_managed') === '1' &&
-		    c.get('network', 'ha_lan', 'routerha_managed') === '1' &&
-		    ownedLink(links()['ha-lan'], cfg.device, cfg.gateway.macaddr)) {
-			let bus = ubus.connect(null, 2);
-			if (bus && status(bus, 'lan_share')?.l3_device == 'ha-lan') {
-				release(bus, { ifname: cfg.device, macaddr: cfg.gateway.macaddr });
-				push(errors, '仅释放了运行中的共享网关，未持久化切换或操作其他接口');
-				if (fs.stat(JOURNAL)) {
-					let state = json(fs.readfile(JOURNAL));
-					forwarding(null, state, () => atomic(JOURNAL, sprintf('%J', state)));
-				}
-			}
-		}
-		return;
-	}
 	let bus = ubus.connect(null, 2);
 	if (!bus)
 		die('无法连接 ubus');
-	if (!cleanup) {
-		let blockers = gateway ? check(c, owned) : [];
-		// A removed WAN or a missing zone must not trap the old MASTER
-		// on the shared IP. Skip only those targets during a demotion.
-		let live = {};
-		if (mode == 'switch' && length(cfg.networks)) {
-			let dump = call(bus, 'network.interface', 'dump');
-			if (!dump?.interface)
-				die('无法核实管理接口依赖');
-			for (let entry in dump.interface)
-				live[entry.interface] = entry;
-		}
-		cfg = applicable(c, cfg, !master && (owned || !gateway) ? errors : blockers, live);
-		if (length(blockers))
-			die(join(' / ', blockers));
-	}
 
-	// Interface control alone owns no gateway resources or routing journal.
-	if (!gateway) {
-		stage(c, cfg, role, mode);
-		if (!master)
-			for (let name in cfg.networks)
-				attempt(errors, () => deactivate(bus, name));
-		if (c.changes()?.network) {
-			if (!c.commit('network'))
-				die('无法提交 network');
-			call(bus, 'network', 'reload');
-		}
-		if (master)
-			for (let name in cfg.networks)
-				attempt(errors, () => activate(bus, name));
-		return;
-	}
-
-	let previous = c.get_all('network', 'ha_lan');
-	let share = c.get_all('network', 'lan_share');
-	if (cleanup && ((previous && previous.routerha_managed !== '1') ||
-	               (share && share.routerha_managed !== '1')))
-		die('共享网络归属发生变化，停止卸载清理');
-	let rebuild = verifyLink(cleanup ? null : cfg, previous);
-	let state = fs.stat(JOURNAL) ? json(fs.readfile(JOURNAL)) : {};
-	function save() { atomic(JOURNAL, sprintf('%J', state)); }
-
-	// Prepare the entire transaction before any interface change.
-	stage(c, cfg, role, mode);
-	let changed = c.changes();
-	if (!owned)
-		atomic(OWNER, 'routerha-v1\n');
-
-	if (master) {
-		if (rebuild)
-			release(bus, previous);
-		backupInterface(bus, null, state, save);
-		attempt(errors, () => routes(cfg, state, save));
-	}
-	else {
+	// Execute the validated snapshot before reading UCI or the runtime journal.
+	if (!master && !cleanup) {
 		if (mode == 'switch')
 			for (let name in cfg.networks)
 				attempt(errors, () => deactivate(bus, name));
-		if (owned)
-			attempt(errors, () => release(bus, previous));
-		attempt(errors, () => forwarding(null, state, save));
+		if (gateway)
+			attempt(errors, () => release(bus, { ifname: cfg.device, macaddr: cfg.gateway.macaddr }));
 	}
 
-	// Remember reloads across worker errors, without writing Flash on retries.
-	if (length(keys(changed))) {
-		for (let name in changed)
-			state[name] = true;
-		// A new disabled interface has no device for dnsmasq to bind yet.
-		if (!owned && !master)
-			delete state.dhcp;
-		save();
-		for (let name in PACKAGES)
-			if (changed[name] && !c.commit(name))
-				die('无法提交 ' + name);
+	// An unreadable ownership record must not be replaced by an empty one.
+	let state = {}, track = gateway;
+	if (gateway && fs.stat(JOURNAL)) {
+		try {
+			let saved = json(fs.readfile(JOURNAL));
+			if (type(saved) != 'object')
+				die('invalid record');
+			state = saved;
+		}
+		catch (err) {
+			push(errors, '网络归属记录无法读取，已保留 ' + JOURNAL);
+			if (cleanup)
+				return;
+			track = false;
+		}
 	}
-	let refresh = state.network;
-	if (refresh) {
-		call(bus, 'network', 'reload');
-		delete state.network;
-		save();
+	function save() {
+		if (track)
+			atomic(JOURNAL, sprintf('%J', state));
 	}
+	if (track && master) {
+		attempt(errors, () => backupInterface(bus, null, state, save));
+		attempt(errors, () => routes(cfg, state, save));
+	}
+	if (track && !master && !cleanup)
+		attempt(errors, () => forwarding(null, state, save));
+
+	let refresh = attempt(errors, () => persist(bus, cfg, role, mode, state, save, errors));
+	if (cleanup && length(errors))
+		return;
+	if (master && mode == 'switch')
+		for (let name in cfg.networks)
+			attempt(errors, () => activate(bus, name));
+	if (!gateway)
+		return;
 
 	let ready = true;
 	if (master) {
-		attempt(errors, () => forwarding(cfg, state, save));
-		// dnsmasq builds its address pools from live netifd devices. On
-		// promotion the UCI DHCP section may be unchanged since BACKUP.
-		let activated = attempt(errors, () => enableShared(bus, cfg, mode == 'switch' || refresh));
+		if (track)
+			attempt(errors, () => forwarding(cfg, state, save));
+		let activated = attempt(errors, () => enableShared(bus, cfg, mode == 'switch' || refresh, errors));
 		ready = activated != null;
 		if ((activated || !ready) && cfg.dhcp.ignore != '1') {
 			state.dhcp = true;
-			save();
+			attempt(errors, save);
 		}
-		if (mode == 'switch')
-			for (let name in cfg.networks)
-				attempt(errors, () => activate(bus, name));
 	}
-	else {
+	else if (track) {
+		if (cleanup)
+			attempt(errors, () => forwarding(null, state, save));
 		attempt(errors, () => routes(cleanup ? null : cfg, state, save));
 		attempt(errors, () => backupInterface(bus, cleanup ? null : cfg, state, save));
 	}
@@ -392,7 +389,7 @@ function reconcile(cfg, role, mode, errors) {
 			attempt(errors, () => reloadService(bus, svc, master && cfg.dhcp.dhcpv4 == 'server'));
 		if (length(errors) == count) {
 			delete state[name];
-			save();
+			attempt(errors, save);
 		}
 	}
 

@@ -19,39 +19,28 @@ export function run(cfg, role, mode, finish) {
 		finish([]);
 		return;
 	}
-	// Slow starts must not consume the time reserved for ordinary commands.
-	let errors = [], budgets = { normal:45000, slow:90000 };
-	// A worker orphaned by an unexpected daemon exit keeps its own snapshot.
-	let dir = fs.mkdtemp(root + 'job.XXXXXX');
-	let job = sprintf('%J', {
-		interface: cfg.interface, device: cfg.device, ip: cfg.ip, subnet: cfg.subnet,
-		networks: cfg.networks, gateway: cfg.gateway, dhcp: cfg.dhcp, zone: cfg.zone
-	});
-	if (!dir || fs.writefile(dir + '/job.json', job) !== length(job)) {
-		if (dir) {
-			fs.unlink(dir + '/job.json');
-			fs.rmdir(dir);
+	let errors = [], dir;
+	// Only the network worker consumes a snapshot. Capture it before the grace period.
+	if (steps[0].name == 'network') {
+		dir = fs.mkdtemp(root + 'job.XXXXXX');
+		let job = sprintf('%J', {
+			interface: cfg.interface, device: cfg.device, ip: cfg.ip, subnet: cfg.subnet,
+			networks: cfg.networks, gateway: cfg.gateway, dhcp: cfg.dhcp, zone: cfg.zone
+		});
+		if (dir && fs.writefile(dir + '/job.json', job) === length(job))
+			push(steps[0].args, dir);
+		else {
+			push(errors, '无法保存网络执行参数');
+			shift(steps);
 		}
-		finish(['无法保存执行参数']);
-		return;
 	}
 	function next() {
 		while (length(steps)) {
 			let step = shift(steps);
-			if (step.name == 'network')
-				push(step.args, dir);
-			let pool = step.name == 'network' || step.hook ? null : (step.seconds > 10 ? 'slow' : 'normal');
-			if (pool && budgets[pool] < 1000) {
-				push(errors, step.name + (pool == 'slow' ? ' 启动和重启共用的 90 秒已耗尽' : ' 普通服务命令共用的 45 秒已耗尽'));
-				continue;
-			}
-			let limit = pool ? min(step.seconds, int(budgets[pool] / 1000)) : step.seconds;
-			let started = now();
+			let limit = step.seconds;
 			let child = uloop.process('/bin/sh', [
 				'-c', supervise, 'routerha', '' + limit, ...step.args
 			], null, (rc) => {
-				if (pool)
-					budgets[pool] -= now() - started;
 				if (rc != 0) {
 					let detail = null;
 					if (step.name == 'network') {
@@ -69,17 +58,18 @@ export function run(cfg, role, mode, finish) {
 				return;
 			push(errors, step.name + ' 无法创建进程');
 		}
-		fs.unlink(dir + '/job.json');
-		fs.unlink(dir + '/errors.json');
-		fs.rmdir(dir);
+		if (dir) {
+			fs.unlink(dir + '/job.json');
+			fs.unlink(dir + '/errors.json');
+			fs.rmdir(dir);
+		}
 		finish(errors);
 	}
 	// The queue owns this switch throughout the grace period. Keep heartbeats live.
 	if (mode == 'switch' && role == 'MASTER') {
 		if (uloop.timer(1000, next))
 			return;
-		push(errors, '无法启动切主等待定时器');
-		steps = [];
+		push(errors, '无法启动切主等待定时器，立即执行');
 	}
 	next();
 }

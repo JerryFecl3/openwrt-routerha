@@ -92,15 +92,12 @@ export function create(cfg, now) {
 		return sort(nodes, rank);
 	}
 
-	// Only perform the final preflight when a promotion would actually happen.
-	function promote(check) {
-		if (type(check) == 'function' ? check() : check) {
-			cancel();
-			role = 'MASTER';
-		}
+	function promote() {
+		cancel();
+		role = 'MASTER';
 	}
 
-	function tick(at, canPromote) {
+	function tick(at) {
 		let others = live(at, true);
 		let masters = filter(others, n => n.role == 'MASTER');
 		let me = local();
@@ -117,10 +114,10 @@ export function create(cfg, now) {
 		}
 
 		if (!length(masters)) {
-			// A higher ranked live backup blocks us even if it cannot take over.
+			// The highest ranked live node wins.
 			cancel();
 			if (!length(others) || rank(me, others[0]) < 0)
-				promote(canPromote);
+				promote();
 			return role;
 		}
 
@@ -137,7 +134,7 @@ export function create(cfg, now) {
 		}
 
 		if (at >= due)
-			promote(canPromote);
+			promote();
 		return role;
 	}
 

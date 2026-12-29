@@ -98,10 +98,38 @@ assert(count == 2);
 assert(fs.readfile('/tmp/order') == 'network MASTER\nhook MASTER\nslow enable\nslow restart\nready\nservice start\nnetwork BACKUP\nbackup BACKUP\nservice disable\nservice stop\n');
 print('ok: timers, hung hook, 11s restart, 1s timeout, partial failure, STOP, cooldown and order\n');
 UC
+cat > "$r/tmp/no-snapshot.uc" <<'UC'
+import * as fs from 'fs';
+import * as uloop from 'uloop';
+import { run } from '/usr/share/routerha/runner.uc';
+uloop.init();
+const cfg = { modules:{scripts:true}, networks:['wan'], services:[{name:'sample',backup:'stop'}] };
+let finished = false;
+run(cfg, 'BACKUP', 'switch', errors => {
+	assert(length(errors) == 1 && index(errors[0], '网络执行参数') >= 0);
+	cfg.networks = [];
+	run(cfg, 'BACKUP', 'switch', errors => {
+		assert(!length(errors));
+		finished = true;
+		uloop.end();
+	});
+});
+uloop.run();
+assert(finished && fs.readfile('/tmp/order') == 'backup BACKUP\nservice stop\nbackup BACKUP\nservice stop\n');
+print('ok: network snapshot failure does not cancel independent steps\n');
+UC
 unshare -Urnmpf bash -euc '
     mount -t proc proc "$1/proc"
     touch "$1/dev/null"
     mount --bind /dev/null "$1/dev/null"
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-    exec chroot "$1" /usr/bin/ucode /tmp/run.uc
+    chroot "$1" /usr/bin/ucode /tmp/run.uc
+    : > "$1/tmp/order"
+    # Keep the lock writable, make snapshot creation impossible.
+    dir="$1/tmp/run/routerha"
+    touch "$1/tmp/lock"
+    mount --bind "$dir" "$dir"
+    mount --bind "$1/tmp/lock" "$dir/step.lock"
+    mount -o remount,bind,ro "$dir"
+    exec chroot "$1" /usr/bin/ucode /tmp/no-snapshot.uc
 ' bash "$r"

@@ -130,10 +130,8 @@ export function addressState(gateway) {
 			let v6 = split(gateway.ip6addr, '/');
 			if (cidr != arrtoip(iptoarr(v6[0])) + '/' + v6[1])
 				continue;
-			if (addr.dadfailed)
-				die('共享 ULA 重复地址检测失败');
-			result.tentative = !!addr.tentative;
-			result.ipv6 = !result.tentative;
+			result.dadfailed = !!addr.dadfailed;
+			result.ipv6 = !addr.tentative && !result.dadfailed;
 		}
 	}
 	return result;

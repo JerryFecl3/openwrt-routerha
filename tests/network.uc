@@ -1,7 +1,7 @@
 // This test writes UCI only in a new, private directory. No ubus, network or service operations.
 import * as fs from 'fs';
 import { cursor } from 'uci';
-import { protection, applicable, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
+import { protection, conflicts, stage } from '../package/routerha/files/usr/share/routerha/netconfig.uc';
 import { fdbAction } from '../package/routerha/files/usr/share/routerha/netpath.uc';
 
 // Typical bridge -j output: DSA may also report a separate hardware filter.
@@ -86,14 +86,8 @@ for (let n in ['wan','wan6','sibling','other','cycle1'])
 	assert(!blocked[n], 'overprotection of ' + n);
 assert(guard('cycle1').cycle2);
 assert(!guard('port').sibling);
-let warnings = [];
-let filtered = applicable(topology, { ...cfg, networks:['backup','port','sibling','other','wan'] },
-	warnings, { wan:{ l3_device:'eth1' } });
-assert(join(' ', filtered.networks) == 'sibling other' && length(warnings) == 3);
-assert(fs.writefile(dir + '/routerha', "config global 'main'\n option interface 'wan'\n"));
-let changing = fresh();
-assert(!length(applicable(changing, cfg, []).networks));
-fs.unlink(dir + '/routerha');
+// When WAN becomes the management interface, exclude it from the old snapshot.
+assert(protection(topology, {})('wan').wan == 'management');
 assert(!length(conflicts(c, false)));
 c.set('network', 'ha_backup', 'interface');
 assert(length(conflicts(c, false)));
@@ -103,7 +97,7 @@ assert(length(conflicts(c, false)));
 c.set('network', 'lan_share', 'routerha_managed', '1');
 assert(length(conflicts(c, false)));
 c = fresh();
-stage(c, cfg, 'BACKUP', 'switch');
+stage(c, cfg, 'BACKUP', 'switch', {}, [], false);
 c = save(c);
 assert(c.get('network', 'wan', 'disabled') == '1');
 assert(c.get('network', 'wan', 'auto') == '1');
@@ -112,7 +106,7 @@ assert(c.get('network', 'lan_share', 'disabled') == '1');
 assert(c.get('network', 'ha_lan', 'mode') == 'bridge');
 assert(join(' ', c.get('firewall', 'trusted', 'network')) == 'lan vpn lan_share');
 assert(!length(conflicts(c, true)));
-stage(c, cfg, 'BACKUP', 'repair');
+stage(c, cfg, 'BACKUP', 'repair', {}, [], true);
 assert(!length(keys(c.changes())));
 c.set('network', 'lan_share', 'auto', '1');
 c.set('network', 'ha_lan', 'mode', 'vepa');
@@ -120,7 +114,7 @@ c.set('network', 'ha_lan', 'bogus', 'rogue');
 c.set('firewall', 'guest', 'network', 'guest vpn2 lan_share');
 c.set('network', 'wan', 'disabled', '0');
 c = save(c);
-stage(c, cfg, 'BACKUP', 'repair');
+stage(c, cfg, 'BACKUP', 'repair', {}, [], true);
 c = save(c);
 assert(c.get('network', 'wan', 'disabled') == '0');
 assert(c.get('network', 'lan_share', 'auto') == '1');
@@ -137,7 +131,7 @@ for (let v4 in [ true, false ]) {
 		};
 		if (v6)
 			cfg.dhcp.dns = [ 'fd42:100::1', 'fd42:100::2' ];
-		stage(c, cfg, 'MASTER', 'switch');
+		stage(c, cfg, 'MASTER', 'switch', {}, [], true);
 		c = save(c);
 		assert(c.get('network', 'wan', 'disabled') == null);
 		assert(c.get('network', 'wan', 'auto') == '1');
@@ -146,7 +140,7 @@ for (let v4 in [ true, false ]) {
 		assert(c.get('dhcp', 'lan_share', 'dhcpv4') == cfg.dhcp.dhcpv4);
 		assert(c.get('dhcp', 'lan_share', 'ra') == cfg.dhcp.ra);
 		assert(length(c.get('dhcp', 'lan_share', 'dns') ?? []) == (v6 ? 2 : 0));
-		stage(c, cfg, 'MASTER', 'repair');
+		stage(c, cfg, 'MASTER', 'repair', {}, [], true);
 		assert(!length(keys(c.changes())));
 	}
 }
@@ -154,12 +148,26 @@ let stale = fresh();
 stale.delete('network', 'wan');
 stale.delete('firewall', 'trusted');
 let errors = [];
-let safe = applicable(stale, cfg, errors);
+stage(stale, cfg, 'BACKUP', 'switch', {}, errors, true);
 assert(length(errors) == 2);
-stage(stale, safe, 'BACKUP', 'switch');
 assert(stale.get('network', 'lan_share', 'disabled') == '1');
 assert(stale.get('network', 'wan') == null);
 assert(stale.get('firewall', 'guest', 'network') == 'guest vpn2');
+// A moved or ambiguous base zone cannot authorize moving the gateway back.
+for (let old in ['vpn', 'lan vpn']) {
+	let moved = fresh(), warnings = [];
+	moved.set('firewall', 'trusted', 'network', old);
+	moved.set('firewall', 'guest', 'network', 'lan lan_share');
+	stage(moved, cfg, 'BACKUP', 'switch', {}, warnings, true);
+	assert(length(warnings) == 1 && moved.get('network', 'wan', 'disabled') == '1');
+	assert(moved.get('firewall', 'guest', 'network') == 'lan lan_share');
+	assert(moved.get('firewall', 'trusted', 'network') == old);
+}
+let foreign = fresh(), warnings = [];
+foreign.delete('dhcp', 'lan_share', 'routerha_managed');
+stage(foreign, cfg, 'BACKUP', 'switch', {}, warnings, true);
+assert(length(warnings) == 1 && foreign.get('network', 'wan', 'disabled') == '1');
+assert(!foreign.get('dhcp', 'lan_share', 'routerha_managed'));
 c.delete('network', 'ha_lan', 'routerha_managed');
 assert(length(conflicts(c, true)));
 stage(c, {}, 'BACKUP', 'cleanup');

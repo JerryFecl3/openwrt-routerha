@@ -1,7 +1,7 @@
 // Build an immutable snapshot for a whole transition, never evaluate UCI as shell.
 import * as uci from 'uci';
 import * as fs from 'fs';
-import { protection } from './netconfig.uc';
+import { protection, zoneFor } from './netconfig.uc';
 
 const actions = ['none', 'start', 'stop', 'restart', 'enable_start', 'enable_restart', 'disable_stop'];
 const protected = ['routerha', 'network', 'firewall', 'dnsmasq', 'odhcpd', 'rpcd', 'ubus'];
@@ -125,14 +125,9 @@ function checkGateway(c, raw, cfg, live, macvlan, errors, warnings) {
 			if (s[key] && s[key] != 'disabled')
 				push(errors, '请先关闭基础接口的 ' + key);
 	});
-	let zones = [];
-	c.foreach('firewall', 'zone', s => {
-		if (index(list(s.network), name) >= 0)
-			push(zones, s['.name']);
-	});
-	if (length(zones) != 1)
+	cfg.zone = zoneFor(c, name);
+	if (!cfg.zone)
 		push(errors, '基础接口必须属于唯一的防火墙区域');
-	cfg.zone = zones[0];
 }
 
 function checkInterfaces(c, raw, cfg, live, errors) {

@@ -72,37 +72,9 @@ export function protection(c, live) {
 	};
 }
 
-// Check again against the current UCI contents, even if the daemon already
-// validated this snapshot before waiting for its turn in the execution queue.
-export function applicable(c, cfg, errors, live) {
-	let zone;
-	if (cfg.gateway) {
-		let zones = [];
-		c.foreach('firewall', 'zone', s => {
-			if (index(members(s.network), cfg.interface) >= 0)
-				push(zones, s['.name']);
-		});
-		zone = length(zones) == 1 ? zones[0] : null;
-		if (!zone)
-			push(errors, '基础接口所属防火墙区域不存在或不唯一');
-	}
-
-	let networks = [];
-	let guard = protection(c, live);
-	let blocked = guard(cfg.interface, cfg.device);
-	// A reload can still be draining the old queue after the user picked
-	// a new management interface. Both paths must survive that demotion.
-	let next = c.get('routerha', 'main', 'interface');
-	if (next && next != cfg.interface)
-		blocked = { ...blocked, ...guard(next) };
-	for (let name in cfg.networks) {
-		let iface = c.get_all('network', name);
-		if (blocked[name] || iface?.['.type'] != 'interface')
-			push(errors, '不允许操作或找不到接口 ' + name);
-		else
-			push(networks, name);
-	}
-	return { ...cfg, zone, networks };
+function foreign(c, row, owned) {
+	let s = c.get_all(row[0], row[1]);
+	return s && (!owned || s.routerha_managed !== '1' || s['.type'] != row[2]);
 }
 
 export function conflicts(c, owned) {
@@ -110,8 +82,7 @@ export function conflicts(c, owned) {
 	if (c.get_all('network', 'ha_backup'))
 		push(errors, 'network.ha_backup 已存在，请为 RouterHA 保留该动态接口名');
 	for (let row in sections) {
-		let s = c.get_all(row[0], row[1]);
-		if (s && (!owned || s.routerha_managed !== '1' || s['.type'] != row[2]))
+		if (foreign(c, row, owned))
 			push(errors, row[0] + '.' + row[1] + ' 已存在且无法确认归属');
 	}
 
@@ -163,6 +134,15 @@ function replaceSection(c, row, values) {
 		put(c, pkg, id, key, value);
 }
 
+export function zoneFor(c, name) {
+	let zones = [];
+	c.foreach('firewall', 'zone', s => {
+		if (index(members(s.network), name) >= 0)
+			push(zones, s['.name']);
+	});
+	return length(zones) == 1 ? zones[0] : null;
+}
+
 function membership(c, target) {
 	// Preserve order and type of all unrelated firewall entries.
 	let zones = c.get_all('firewall');
@@ -186,7 +166,7 @@ function membership(c, target) {
 	}
 }
 
-export function stage(c, cfg, role, mode) {
+export function stage(c, cfg, role, mode, skip, errors, owned) {
 	if (mode == 'cleanup') {
 		membership(c, null);
 		for (let row in sections) {
@@ -198,22 +178,42 @@ export function stage(c, cfg, role, mode) {
 	}
 
 	let disabled = role == 'BACKUP' ? '1' : null;
-	if (mode == 'switch')
-		for (let name in cfg.networks)
-			put(c, 'network', name, 'disabled', disabled);
+	if (mode == 'switch' && !skip.network)
+		for (let name in cfg.networks) {
+			if (c.get('network', name) == 'interface')
+				put(c, 'network', name, 'disabled', disabled);
+			else
+				push(errors, '无法保存接口状态 ' + name);
+		}
 
-	if (!cfg.gateway)
+	if (!cfg.gateway || skip.shared || (!owned && skip.network))
+		return;
+
+	// The shared device and interface form a pair. Keep unrelated WAN edits.
+	for (let row in sections)
+		if (!skip[row[0]] && foreign(c, row, owned)) {
+			push(errors, '不覆盖归属不明的配置 ' + row[0] + '.' + row[1]);
+			skip[row[0] == 'network' ? 'shared' : 'dhcp'] = true;
+		}
+	if (skip.shared)
 		return;
 	let gw = cfg.gateway;
-	let current = c.get_all('network', 'lan_share');
-	replaceSection(c, sections[0], {
-		name: 'ha-lan', type: 'macvlan', ifname: cfg.device, mode: 'bridge', macaddr: gw.macaddr
-	});
-	replaceSection(c, sections[1], {
-		device: 'ha-lan', proto: 'static', ipaddr: gw.ipaddr, ip6addr: gw.ip6addr ?? null,
-		delegate: '0', metric: gw.metric, auto: current ? (current.auto ?? null) : '0', disabled
-	});
-	replaceSection(c, sections[2], { ...cfg.dhcp, interface: 'lan_share' });
-	if (cfg.zone)
-		membership(c, cfg.zone);
+	if (!skip.network) {
+		let current = c.get_all('network', 'lan_share');
+		replaceSection(c, sections[0], {
+			name: 'ha-lan', type: 'macvlan', ifname: cfg.device, mode: 'bridge', macaddr: gw.macaddr
+		});
+		replaceSection(c, sections[1], {
+			device: 'ha-lan', proto: 'static', ipaddr: gw.ipaddr, ip6addr: gw.ip6addr ?? null,
+			delegate: '0', metric: gw.metric, auto: current ? (current.auto ?? null) : '0', disabled
+		});
+	}
+	if (!skip.dhcp)
+		replaceSection(c, sections[2], { ...cfg.dhcp, interface: 'lan_share' });
+	if (!skip.firewall) {
+		if (cfg.zone && zoneFor(c, cfg.interface) == cfg.zone)
+			membership(c, cfg.zone);
+		else
+			push(errors, '基础接口的防火墙区域变更或不唯一，保留原有区域成员');
+	}
 }
